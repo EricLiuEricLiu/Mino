@@ -420,8 +420,8 @@ static NSString *pageForSection(Section section) {
     if (!_flyout) {
         _flyout = [Flyout new];
         __weak DashboardCanvas *weakSelf = self;
-        _flyout.drawPrimary = ^(Section s) {
-            [weakSelf drawSection:s y:0];
+        _flyout.drawPrimary = ^(Section s, CGFloat height) {
+            [weakSelf drawSection:s y:0 height:height];
         };
         _flyout.openUtility = ^(NSString *name, NSView *sender) {
             [weakSelf launchName:name sender:sender];
@@ -467,7 +467,7 @@ static NSString *pageForSection(Section section) {
     text([NSString stringWithFormat:@"%.1f%%", gpu ? row.gpu : row.cpu],
          NSMakeRect(width - 90, y - 1, 74, 16), 12, NSColor.labelColor, NSTextAlignmentRight);
 }
-- (void)drawSection:(Section)s y:(CGFloat)y {
+- (void)drawSection:(Section)s y:(CGFloat)y height:(CGFloat)height {
     Details *d = _details;
     HardwareSample h = d ? d.hardware : (HardwareSample){NAN, NAN, NAN, NAN, NAN, NAN, NAN};
     NSColor *label = NSColor.labelColor;
@@ -488,7 +488,7 @@ static NSString *pageForSection(Section section) {
             text(legend, NSMakeRect(start + 12, y + 25, 85, 18), 12, NSColor.secondaryLabelColor,
                  NSTextAlignmentLeft);
         }
-        [self graph:YES at:y + 45 height:45];
+        [self graph:YES at:y + 45 height:height > 100 ? height - 71 : 45];
         break;
     case Ping:
         lineRow(@"PING", nil, y + 5);
@@ -623,7 +623,7 @@ static NSString *pageForSection(Section section) {
                                                              yRadius:8];
         [[NSColor.labelColor colorWithAlphaComponent:0.08] setStroke];
         [card stroke];
-        [self drawSection:(Section)i y:r.origin.y];
+        [self drawSection:(Section)i y:r.origin.y height:r.size.height];
     }
 }
 @end

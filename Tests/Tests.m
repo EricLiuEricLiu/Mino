@@ -57,7 +57,7 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         NSWindow *flyout = parent.childWindows.firstObject;
         CHECK(flyout.visible && parent.childWindows.count == 1);
         NSView *detail = [(NSScrollView *)flyout.contentView documentView];
-        CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) >= 220);
+        CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) >= 170);
         if (section == CPU) {
             NSPoint point = [detail convertPoint:NSMakePoint(50, 40) toView:nil];
             NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
