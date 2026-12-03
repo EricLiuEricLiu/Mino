@@ -3,7 +3,7 @@
 #import "History.h"
 
 @interface Flyout : NSObject
-@property(copy) void (^drawPrimary)(Section section, CGFloat height);
+@property(copy) void (^drawPrimary)(Section section, NSRect card);
 @property(copy) void (^openUtility)(NSString *name, NSView *sender);
 @property(copy) void (^pointerExited)(void);
 @property(readonly) NSPanel *panel;

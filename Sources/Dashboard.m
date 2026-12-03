@@ -1,7 +1,8 @@
 #import "Dashboard.h"
 #import "Flyout.h"
+#import "MenuDrawing.h"
 
-static const CGFloat width = 301;
+static const CGFloat dashboardWidth = 301;
 static NSString *fmt(double number, NSString *suffix) {
     return isfinite(number) && number >= 0 ? [NSString stringWithFormat:@"%.0f%@", number, suffix] : @"—";
 }
@@ -35,12 +36,15 @@ static void dot(CGFloat x, CGFloat y, NSColor *color) {
     [color setFill];
     [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x, y, 8, 8)] fill];
 }
-static void lineRow(NSString *left, NSString *right, CGFloat y) {
-    text(left, NSMakeRect(16, y, 180, 17), 12, blue(), NSTextAlignmentLeft);
-    text(right, NSMakeRect(79, y, width - 95, 17), 12, NSColor.labelColor, NSTextAlignmentRight);
+static void lineRow(NSString *left, NSString *right, NSRect row) {
+    CGFloat leftWidth =
+        ceil([left sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:12]}].width);
+    NSRect title, value;
+    NSDivideRect(row, &title, &value, leftWidth + 4, NSMinXEdge);
+    text(left, title, 12, blue(), NSTextAlignmentLeft);
+    text(right, value, 12, NSColor.labelColor, NSTextAlignmentRight);
 }
-static void bar(CGFloat y, double fraction) {
-    NSRect rect = NSMakeRect(16, y, width - 32, 8);
+static void bar(NSRect rect, double fraction) {
     NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect, 0.5, 0.5)
                                                             xRadius:2
                                                             yRadius:2];
@@ -276,7 +280,7 @@ static NSString *pageForSection(Section section) {
     NSMutableArray *accessibility = [NSMutableArray array];
     CGFloat y = 8;
     for (Section s = Network; s <= Launchers; s++) {
-        NSRect rect = NSMakeRect(8, y, width - 16, heights[s]);
+        NSRect rect = NSMakeRect(8, y, dashboardWidth - 16, heights[s]);
         [_rects addObject:[NSValue valueWithRect:rect]];
         if (!heights[s])
             continue;
@@ -311,7 +315,7 @@ static NSString *pageForSection(Section section) {
     }
     [accessibility addObjectsFromArray:_launchers];
     self.accessibilityChildren = accessibility;
-    [self setFrameSize:NSMakeSize(width, y)];
+    [self setFrameSize:NSMakeSize(dashboardWidth, y)];
     self.needsDisplay = YES;
     if (_flyout.panel.visible)
         [self showSection:_hovered];
@@ -414,8 +418,8 @@ static NSString *pageForSection(Section section) {
     if (!_flyout) {
         _flyout = [Flyout new];
         __weak DashboardCanvas *weakSelf = self;
-        _flyout.drawPrimary = ^(Section s, CGFloat height) {
-            [weakSelf drawSection:s y:0 height:height];
+        _flyout.drawPrimary = ^(Section section, NSRect card) {
+            [weakSelf drawSection:section inRect:card];
         };
         _flyout.openUtility = ^(NSString *name, NSView *sender) {
             [weakSelf launchName:name sender:sender];
@@ -433,15 +437,15 @@ static NSString *pageForSection(Section section) {
                  history:_archive];
     [self report:section];
 }
-- (void)graph:(BOOL)network at:(CGFloat)y height:(CGFloat)height {
+- (void)graph:(BOOL)network inRect:(NSRect)rect {
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform *offset = [NSAffineTransform transform];
-    [offset translateXBy:16 yBy:y];
+    [offset translateXBy:NSMinX(rect) yBy:NSMinY(rect)];
     [offset concat];
-    drawHistory(self.history, network ? Network : CPU, NSMakeSize(width - 32, height));
+    drawHistory(self.history, network ? Network : CPU, rect.size);
     [NSGraphicsContext restoreGraphicsState];
 }
-- (void)process:(ProcessRow *)row y:(CGFloat)y gpu:(BOOL)gpu {
+- (void)drawGPUProcess:(ProcessRow *)row inRect:(NSRect)rect {
     NSNumber *key = @(row.pid);
     NSImage *icon = [_icons objectForKey:key];
     if (!icon) {
@@ -451,17 +455,19 @@ static NSString *pageForSection(Section section) {
         if (icon)
             [_icons setObject:icon forKey:key];
     }
-    [icon drawInRect:NSMakeRect(16, y, 15, 15)
-              fromRect:NSZeroRect
-             operation:NSCompositingOperationSourceOver
-              fraction:1
-        respectFlipped:YES
-                 hints:nil];
-    text(row.name, NSMakeRect(35, y - 1, 180, 16), 12, NSColor.labelColor, NSTextAlignmentLeft);
-    text([NSString stringWithFormat:@"%.1f%%", gpu ? row.gpu : row.cpu],
-         NSMakeRect(width - 90, y - 1, 74, 16), 12, NSColor.labelColor, NSTextAlignmentRight);
+    CGFloat x = NSMinX(rect), y = NSMinY(rect);
+    drawMenuIcon(icon, NSMakeRect(x, y, 15, 15));
+    NSString *value = [NSString stringWithFormat:@"%.1f%%", row.gpu];
+    CGFloat valueWidth =
+        ceil([value sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:12]}].width) + 1;
+    text(row.name, NSMakeRect(x + 19, y - 1, NSWidth(rect) - 23 - valueWidth, 17), 12, NSColor.labelColor,
+         NSTextAlignmentLeft);
+    text(value, NSMakeRect(NSMaxX(rect) - valueWidth, y - 1, valueWidth, 17), 12, NSColor.labelColor,
+         NSTextAlignmentRight);
 }
-- (void)drawSection:(Section)s y:(CGFloat)y height:(CGFloat)height {
+- (void)drawSection:(Section)s inRect:(NSRect)card {
+    NSRect content = NSInsetRect(card, 8, 0);
+    CGFloat left = NSMinX(content), right = NSMaxX(content), w = NSWidth(content), y = NSMinY(content);
     Details *d = _details;
     HardwareSample h = d ? d.hardware : (HardwareSample){NAN, NAN, NAN, NAN, NAN, NAN, NAN};
     NSColor *label = NSColor.labelColor;
@@ -470,11 +476,12 @@ static NSString *pageForSection(Section section) {
         break;
     case Network:
         for (int i = 0; i < 2; i++) {
-            CGFloat x = 17 + i * 134;
-            text(_fields[i], NSMakeRect(x, y + 5, 134, 24), 18, label, NSTextAlignmentCenter);
+            CGFloat column = w / 2;
+            CGFloat x = left + i * column;
+            text(_fields[i], NSMakeRect(x, y + 5, column, 24), 18, label, NSTextAlignmentCenter);
             NSString *legend = i ? @"Download" : @"Upload";
             CGFloat start =
-                x + (134 -
+                x + (column -
                      [legend sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:12]}].width -
                      13) /
                         2;
@@ -482,33 +489,36 @@ static NSString *pageForSection(Section section) {
             text(legend, NSMakeRect(start + 12, y + 25, 85, 18), 12, NSColor.secondaryLabelColor,
                  NSTextAlignmentLeft);
         }
-        [self graph:YES at:y + 45 height:height > 100 ? height - 71 : 45];
+        [self graph:YES inRect:NSMakeRect(left, y + 45, w, NSHeight(card) > 100 ? NSHeight(card) - 71 : 45)];
         break;
     case Ping:
-        lineRow(@"PING", nil, y + 5);
-        dot(17, y + 27, [d.latency hasSuffix:@"ms"] ? NSColor.systemGreenColor : NSColor.tertiaryLabelColor);
-        text(@"1.1.1.1", NSMakeRect(31, y + 21, 170, 18), 12, label, NSTextAlignmentLeft);
-        text(d.latency ?: @"—", NSMakeRect(200, y + 21, 84, 18), 12, label, NSTextAlignmentRight);
+        lineRow(@"PING", nil, NSMakeRect(left, y + 5, w, 17));
+        dot(left + 1, y + 27,
+            [d.latency hasSuffix:@"ms"] ? NSColor.systemGreenColor : NSColor.tertiaryLabelColor);
+        text(@"1.1.1.1", NSMakeRect(left + 15, y + 21, w / 2, 18), 12, label, NSTextAlignmentLeft);
+        text(d.latency ?: @"—", NSMakeRect(right - 84, y + 21, 84, 18), 12, label, NSTextAlignmentRight);
         break;
     case CPU:
         lineRow(@"CPU",
                 isfinite(h.cpuGHz)
                     ? [NSString stringWithFormat:@"%.2f GHz, %@", h.cpuGHz, fmt(h.cpuTemperature, @"°")]
                     : fmt(h.cpuTemperature, @"°"),
-                y + 5);
-        [self graph:NO at:y + 24 height:72];
-        dot(16, y + 105, blue());
-        dot(154, y + 105, pink());
-        text(@"User", NSMakeRect(28, y + 100, 65, 17), 12, label, NSTextAlignmentLeft);
-        text(@"System", NSMakeRect(166, y + 100, 65, 17), 12, label, NSTextAlignmentLeft);
-        text(fmt(_sample.user, @"%"), NSMakeRect(83, y + 100, 63, 17), 12, label, NSTextAlignmentRight);
-        text(fmt(_sample.kernel, @"%"), NSMakeRect(215, y + 100, 69, 17), 12, label, NSTextAlignmentRight);
+                NSMakeRect(left, y + 5, w, 17));
+        [self graph:NO inRect:NSMakeRect(left, y + 24, w, 72)];
+        for (int i = 0; i < 2; i++) {
+            CGFloat gap = 8, column = (w - gap) / 2, x = left + i * (column + gap);
+            dot(x, y + 105, i ? pink() : blue());
+            text(i ? @"System" : @"User", NSMakeRect(x + 12, y + 100, column - 52, 17), 12, label,
+                 NSTextAlignmentLeft);
+            text(fmt(i ? _sample.kernel : _sample.user, @"%"), NSMakeRect(x + column - 40, y + 100, 40, 17),
+                 12, label, NSTextAlignmentRight);
+        }
         break;
     case GPU: {
         lineRow(@"GPU",
                 fmt(isfinite(h.fps) ? fmin(h.fps, self.window.screen.maximumFramesPerSecond ?: 120) : NAN,
                     @" FPS"),
-                y + 5);
+                NSMakeRect(left, y + 5, w, 17));
         double memory = d.gpuBudget ? _sample.gpuBytes / d.gpuBudget : NAN;
         NSArray *values = @[
             _fields[3], fmt(100 * memory, @"%"), fmt(h.gpuTemperature, @"°"),
@@ -517,14 +527,14 @@ static NSString *pageForSection(Section section) {
         double fractions[] = {_sample.gpu / 100.0, memory, h.gpuTemperature / 100, h.gpuGHz / h.maxGPUClock};
         NSArray *labels = @[ @"GPU", @"MEM", @"TMP", @"GHZ" ];
         for (int i = 0; i < 4; i++)
-            gauge(43 + i * 71, y + 52, 54, values[i], labels[i], 14, fractions[i], 0, 0);
+            gauge(left + 27 + i * (w - 54) / 3, y + 52, 54, values[i], labels[i], 14, fractions[i], 0, 0);
         for (NSUInteger i = 0; i < MIN(3, d.gpuProcesses.count); i++)
-            [self process:d.gpuProcesses[i] y:y + 86 + i * 17 gpu:YES];
+            [self drawGPUProcess:d.gpuProcesses[i] inRect:NSMakeRect(left, y + 86 + i * 17, w, 17)];
         break;
     }
     case Memory:
-        gauge(83, y + 56, 96, _fields[4], @"PRESSURE", 26, _sample.memory / 100.0, 0, 0);
-        gauge(217, y + 56, 96,
+        gauge(left + w / 4, y + 56, 96, _fields[4], @"PRESSURE", 26, _sample.memory / 100.0, 0, 0);
+        gauge(right - w / 4, y + 56, 96,
               fmt(100 * (_sample.appMemory + _sample.wiredMemory + _sample.compressedMemory), @"%"),
               @"MEMORY", 26, _sample.appMemory, _sample.wiredMemory, _sample.compressedMemory);
         break;
@@ -533,8 +543,8 @@ static NSString *pageForSection(Section section) {
                              ? @"Power adapter"
                              : [NSString stringWithFormat:@"%@ %@", _fields[5],
                                                           _battery.charging ? @"until full" : @"remaining"];
-        lineRow(@"BATTERY", time, y + 5);
-        bar(y + 24, _battery.percent / 100.0);
+        lineRow(@"BATTERY", time, NSMakeRect(left, y + 5, w, 17));
+        bar(NSMakeRect(left, y + 24, w, 8), _battery.percent / 100.0);
         break;
     }
     case Disk: {
@@ -543,20 +553,20 @@ static NSString *pageForSection(Section section) {
             d.capacity ? (d.dataUsed ? MAX(0., d.dataUsed - purgeable) : (double)d.capacity - d.available) /
                              d.capacity
                        : NAN;
-        gauge(29, y + 21, 26, fmt(100 * used, @""), nil, 10, used, 0, 0);
-        text(d.diskName ?: @"Macintosh HD", NSMakeRect(48, y + 4, 217, 16), 12, NSColor.secondaryLabelColor,
-             NSTextAlignmentLeft);
+        gauge(left + 13, y + 21, 26, fmt(100 * used, @""), nil, 10, used, 0, 0);
+        text(d.diskName ?: @"Macintosh HD", NSMakeRect(left + 32, y + 4, w - 52, 16), 12,
+             NSColor.secondaryLabelColor, NSTextAlignmentLeft);
         text(d.capacity ? [NSString stringWithFormat:@"%@ available", storage(d.available)] : @"—",
-             NSMakeRect(48, y + 21, 217, 16), 12, label, NSTextAlignmentLeft);
-        dot(width - 23, y + 9, [pink() colorWithAlphaComponent:d.reading ? 1 : .2]);
-        dot(width - 23, y + 26, [blue() colorWithAlphaComponent:d.writing ? 1 : .2]);
+             NSMakeRect(left + 32, y + 21, w - 52, 16), 12, label, NSTextAlignmentLeft);
+        dot(right - 8, y + 9, [pink() colorWithAlphaComponent:d.reading ? 1 : .2]);
+        dot(right - 8, y + 26, [blue() colorWithAlphaComponent:d.writing ? 1 : .2]);
         break;
     }
     case Sensors: {
         double values[] = {h.cpuTemperature, h.gpuTemperature, h.fanPercent};
         NSArray *labels = @[ @"CPU", @"GPU", @"FANS" ];
         for (int i = 0; i < 3; i++) {
-            CGFloat x = 59 + i * 91;
+            CGFloat x = left + (i + .5) * w / 3;
             gauge(x, y + 44, 72, @"", nil, 16, values[i] / 100, 0, 0);
             text(labels[i], NSMakeRect(x - 30, y + (i == 2 ? 25 : 16), 60, 16), 10.5, label,
                  NSTextAlignmentCenter);
@@ -572,29 +582,24 @@ static NSString *pageForSection(Section section) {
         break;
     }
     case Load:
-        lineRow(@"LOAD", d.load ?: @"—", y + 4);
+        lineRow(@"LOAD", d.load ?: @"—", NSMakeRect(left, y + 4, w, 17));
         break;
     case Uptime:
-        lineRow(@"UPTIME", d.uptime ?: @"—", y + 4);
+        lineRow(@"UPTIME", d.uptime ?: @"—", NSMakeRect(left, y + 4, w, 17));
         break;
     case Accessories: {
-        lineRow(@"AIRPODS PRO", nil, y + 5);
+        lineRow(@"AIRPODS PRO", nil, NSMakeRect(left, y + 5, w, 17));
         NSArray *names = @[ @"Left", @"Case", @"Right" ],
                 *symbols =
                     @[ @"airpodpro.left", @"airpodspro.chargingcase.wireless.fill", @"airpodpro.right" ];
         for (NSUInteger i = 0; i < 3; i++) {
             NSNumber *level = d.accessories[names[i]];
-            CGFloat x = 46 + i * 104;
+            CGFloat x = left + 30 + i * (w - 60) / 2;
             double percent = level ? level.doubleValue : NAN;
             gauge(x, y + 52, 60, @"", nil, 13, percent / 100, 0, 0);
             text(fmt(percent, @"%"), NSMakeRect(x - 24, y + 35, 48, 18), 13, label, NSTextAlignmentCenter);
             NSImage *icon = [NSImage imageWithSystemSymbolName:symbols[i] accessibilityDescription:names[i]];
-            [icon drawInRect:NSMakeRect(x - 9, y + 53, 18, 16)
-                      fromRect:NSZeroRect
-                     operation:NSCompositingOperationSourceOver
-                      fraction:1
-                respectFlipped:YES
-                         hints:nil];
+            drawMenuIcon(icon, NSMakeRect(x - 9, y + 53, 18, 16));
         }
         break;
     }
@@ -617,7 +622,7 @@ static NSString *pageForSection(Section section) {
                                                              yRadius:8];
         [[NSColor.labelColor colorWithAlphaComponent:0.08] setStroke];
         [card stroke];
-        [self drawSection:(Section)i y:r.origin.y height:r.size.height];
+        [self drawSection:(Section)i inRect:r];
     }
 }
 @end
@@ -631,8 +636,8 @@ static NSString *pageForSection(Section section) {
     [_canvas hideSection];
 }
 - (void)loadView {
-    _canvas = [[DashboardCanvas alloc] initWithFrame:NSMakeRect(0, 0, width, 500)];
-    _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, width, 500)];
+    _canvas = [[DashboardCanvas alloc] initWithFrame:NSMakeRect(0, 0, dashboardWidth, 500)];
+    _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, dashboardWidth, 500)];
     _scroll.hasVerticalScroller = YES;
     _scroll.scrollerStyle = NSScrollerStyleOverlay;
     _scroll.autohidesScrollers = YES;
@@ -642,7 +647,7 @@ static NSString *pageForSection(Section section) {
 }
 - (void)sizeForScreen:(NSScreen *)screen {
     _maxHeight = MAX(180, screen.visibleFrame.size.height);
-    self.preferredContentSize = NSMakeSize(width, MIN(_canvas.frame.size.height, _maxHeight));
+    self.preferredContentSize = NSMakeSize(dashboardWidth, MIN(_canvas.frame.size.height, _maxHeight));
 }
 - (void)update:(SystemSample)sample
        battery:(BatterySample)battery
@@ -657,6 +662,6 @@ static NSString *pageForSection(Section section) {
     _canvas.details = details;
     _canvas.fields = [[[Readout alloc] initWithSystem:sample battery:battery] fields];
     [_canvas refresh];
-    self.preferredContentSize = NSMakeSize(width, MIN(_canvas.frame.size.height, _maxHeight ?: 700));
+    self.preferredContentSize = NSMakeSize(dashboardWidth, MIN(_canvas.frame.size.height, _maxHeight ?: 700));
 }
 @end

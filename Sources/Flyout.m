@@ -1,4 +1,5 @@
 #import "Flyout.h"
+#import "MenuDrawing.h"
 #import <SystemConfiguration/SystemConfiguration.h>
 
 static NSColor *blue(void) { return [NSColor colorWithSRGBRed:.035 green:.48 blue:.985 alpha:1]; }
@@ -347,14 +348,8 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                       NSTextAlignmentRight);
             }
             if (c.kind == Primary) {
-                [NSGraphicsContext saveGraphicsState];
-                NSAffineTransform *t = [NSAffineTransform transform];
-                [t translateXBy:0 yBy:y];
-                [t scaleXBy:w / 301 yBy:1];
-                [t concat];
                 if (self.owner.drawPrimary)
-                    self.owner.drawPrimary(c.section, c.height);
-                [NSGraphicsContext restoreGraphicsState];
+                    self.owner.drawPrimary(c.section, rect);
                 if (c.section == Network && c.rows.count) {
                     NSArray *peaks = c.rows[0];
                     label(peaks[0], NSMakeRect(16, y + c.height - 20, w / 2 - 17, 16), 11, NSColor.labelColor,
@@ -391,22 +386,12 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                             if (image)
                                 [_icons setObject:image forKey:key];
                         }
-                        [image drawInRect:NSMakeRect(16, yy, 15, 15)
-                                  fromRect:NSZeroRect
-                                 operation:NSCompositingOperationSourceOver
-                                  fraction:1
-                            respectFlipped:YES
-                                     hints:nil];
+                        drawMenuIcon(image, NSMakeRect(16, yy, 15, 15));
                         x = 35;
                     } else if ([icon isKindOfClass:NSString.class]) {
                         NSImage *image = [NSImage imageWithSystemSymbolName:icon
                                                    accessibilityDescription:nil];
-                        [image drawInRect:NSMakeRect(16, yy, 14, 14)
-                                  fromRect:NSZeroRect
-                                 operation:NSCompositingOperationSourceOver
-                                  fraction:1
-                            respectFlipped:YES
-                                     hints:nil];
+                        drawMenuIcon(image, NSMakeRect(16, yy, 14, 14));
                         x = 35;
                     }
                     NSString *value = a[1];
@@ -476,12 +461,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                 }
                 NSImage *finder =
                     [NSWorkspace.sharedWorkspace iconForFile:@"/System/Library/CoreServices/Finder.app"];
-                [finder drawInRect:NSMakeRect(16, y + 6, 16, 16)
-                          fromRect:NSZeroRect
-                         operation:NSCompositingOperationSourceOver
-                          fraction:1
-                    respectFlipped:YES
-                             hints:nil];
+                drawMenuIcon(finder, NSMakeRect(16, y + 6, 16, 16));
             } else if (c.kind == Chart)
                 [self drawChart:c y:y width:w];
         }

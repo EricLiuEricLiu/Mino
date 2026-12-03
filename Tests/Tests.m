@@ -33,6 +33,29 @@ static int checkHistory(void) {
     return 0;
 }
 
+// Render just the first Memory gauge. A full blue ring exposes its two diameters at any backing scale.
+static int checkMemoryRing(NSView *view) {
+    NSRect area = NSMakeRect(12, 12, NSWidth(view.bounds) / 2 - 12, 104);
+    NSBitmapImageRep *bitmap = [view bitmapImageRepForCachingDisplayInRect:area];
+    [view cacheDisplayInRect:area toBitmapImageRep:bitmap];
+    NSInteger minX = bitmap.pixelsWide, minY = bitmap.pixelsHigh, maxX = -1, maxY = -1;
+    for (NSInteger y = 0; y < bitmap.pixelsHigh; y++)
+        for (NSInteger x = 0; x < bitmap.pixelsWide; x++) {
+            NSColor *pixel = [[bitmap colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            if (pixel.blueComponent - pixel.redComponent > .6 &&
+                pixel.blueComponent - pixel.greenComponent > .3) {
+                minX = MIN(minX, x);
+                maxX = MAX(maxX, x);
+                minY = MIN(minY, y);
+                maxY = MAX(maxY, y);
+            }
+        }
+    CGFloat xDiameter = (maxX - minX + 1) * NSWidth(area) / bitmap.pixelsWide;
+    CGFloat yDiameter = (maxY - minY + 1) * NSHeight(area) / bitmap.pixelsHigh;
+    CHECK(fabs(xDiameter - 96) <= 1 && fabs(yDiameter - 96) <= 1);
+    return 0;
+}
+
 static int checkFlyouts(SystemSample sample, BatterySample battery) {
     Dashboard *dashboard = [Dashboard new];
     dashboard.archive = [History new];
@@ -45,6 +68,7 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     [dashboard sizeForScreen:NSScreen.mainScreen];
     Details *d = [Details new];
     d.accessories = @{@"Left" : @74, @"Case" : @100, @"Right" : @72};
+    sample.memory = 100;
     [dashboard update:sample
               battery:battery
               history:[NSData dataWithBytes:&sample length:sizeof(sample)]
@@ -75,6 +99,8 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         CHECK(flyout.visible && parent.childWindows.count == 1);
         NSView *detail = [(NSScrollView *)flyout.contentView documentView];
         CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) >= 170);
+        if (section == Memory)
+            CHECK(checkMemoryRing(detail) == 0);
         if (section == CPU) {
             NSPoint point = [detail convertPoint:NSMakePoint(50, 40) toView:nil];
             NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
