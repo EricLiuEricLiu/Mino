@@ -77,6 +77,74 @@ static NSString *latency(void) {
     return [NSString stringWithFormat:@"%.0fms", [[output substringFromIndex:NSMaxRange(range)] doubleValue]];
 }
 
+static NSString *batteryCondition(void) {
+    NSData *report =
+        runTool(@"/usr/sbin/system_profiler", @[ @"SPPowerDataType", @"-json", @"-timeout", @"3" ]);
+    NSDictionary *json = report ? [NSJSONSerialization JSONObjectWithData:report options:0 error:nil] : nil;
+    for (NSDictionary *item in json[@"SPPowerDataType"]) {
+        NSString *state = item[@"sppower_battery_health_info"][@"sppower_battery_health"];
+        if (state)
+            return [state isEqual:@"Good"] ? @"Normal" : state;
+    }
+    return nil;
+}
+
+// Slow external queries populate a small shared cache. Reading the cache never waits for a process.
+@interface PeripheralReadings : NSObject
++ (instancetype)shared;
+- (void)fill:(Details *)details includeHealth:(BOOL)health;
+@end
+@implementation PeripheralReadings {
+    NSDictionary *_levels;
+    NSString *_ping, *_condition;
+    NSTimeInterval _nextBluetooth, _nextPing, _nextHealth;
+}
++ (instancetype)shared {
+    static PeripheralReadings *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [PeripheralReadings new];
+    });
+    return cache;
+}
+- (void)fill:(Details *)details includeHealth:(BOOL)health {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+    @synchronized(self) {
+        details.accessories = _levels;
+        details.latency = _ping;
+        details.batteryCondition = _condition;
+        if (now >= _nextBluetooth) {
+            _nextBluetooth = now + 60;
+            dispatch_async(queue, ^{
+                NSDictionary *levels = accessoryLevels();
+                @synchronized(self) {
+                    self->_levels = levels;
+                }
+            });
+        }
+        if (now >= _nextPing) {
+            _nextPing = now + 30;
+            dispatch_async(queue, ^{
+                NSString *ping = latency();
+                @synchronized(self) {
+                    self->_ping = ping;
+                }
+            });
+        }
+        if (health && now >= _nextHealth) {
+            _nextHealth = now + 300;
+            dispatch_async(queue, ^{
+                NSString *condition = batteryCondition();
+                @synchronized(self) {
+                    self->_condition = condition;
+                }
+            });
+        }
+    }
+}
+@end
+
 static NSString *uptimeString(NSTimeInterval boot) {
     if (boot <= 0)
         return @"—";
@@ -129,9 +197,7 @@ static void diskHealth(Details *d) {
     uint64_t _previousPageIns, _previousPageOuts;
     NetworkDetails *_network;
     io_registry_entry_t _diskDriver;
-    NSTimeInterval _lastBluetooth, _lastPing;
-    NSDictionary *_accessories;
-    NSString *_latency, *_condition;
+    Details *_last;
     mach_port_t _host;
 }
 
@@ -244,8 +310,13 @@ static void diskHealth(Details *d) {
     d.efficiencyCoreCount = _hardware.efficiencyCoreCount;
     d.efficiencyGHz = _hardware.efficiencyGHz;
     d.performanceGHz = _hardware.performanceGHz;
-    d.ssdHealth = NAN;
-    d.ssdTemperature = NAN;
+    d.ssdHealth = _last ? _last.ssdHealth : NAN;
+    d.ssdTemperature = _last ? _last.ssdTemperature : NAN;
+    d.temperatures = _last.temperatures;
+    d.watts = _last.watts;
+    d.busVoltage = _last ? _last.busVoltage : NAN;
+    d.network = _last.network;
+    d.networkProcesses = _last.networkProcesses;
     if (section == Sensors || section == Battery) {
         d.temperatures = [_hardware temperatures];
         d.watts = [_hardware powerReadings];
@@ -305,7 +376,7 @@ static void diskHealth(Details *d) {
         d.boot = boot.tv_sec;
     d.uptime = uptimeString(d.boot);
     d.awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
-    if (section == Memory) {
+    {
         struct xsw_usage swap = {0};
         size_t length = sizeof(swap);
         if (sysctlbyname("vm.swapusage", &swap, &length, NULL, 0) == 0)
@@ -326,35 +397,10 @@ static void diskHealth(Details *d) {
         CFMutableDictionaryRef values = NULL;
         IORegistryEntryCreateCFProperties(battery, &values, NULL, 0);
         d.power = CFBridgingRelease(values);
-        if (section == Battery) {
-            if (!_condition) {
-                NSData *report = runTool(@"/usr/sbin/system_profiler",
-                                         @[ @"SPPowerDataType", @"-json", @"-timeout", @"3" ]);
-                NSDictionary *json =
-                    report ? [NSJSONSerialization JSONObjectWithData:report options:0 error:nil] : nil;
-                for (NSDictionary *item in json[@"SPPowerDataType"]) {
-                    NSString *state = item[@"sppower_battery_health_info"][@"sppower_battery_health"];
-                    if (state) {
-                        _condition = [state isEqual:@"Good"] ? @"Normal" : state;
-                        break;
-                    }
-                }
-            }
-            d.batteryCondition = _condition;
-        }
         IOObjectRelease(battery);
     }
-    NSTimeInterval time = NSProcessInfo.processInfo.systemUptime;
-    if (!_accessories || time - _lastBluetooth >= 60) {
-        _accessories = accessoryLevels();
-        _lastBluetooth = time;
-    }
-    if (!_latency || time - _lastPing >= 30) {
-        _latency = latency();
-        _lastPing = time;
-    }
-    d.accessories = _accessories;
-    d.latency = _latency;
+    [[PeripheralReadings shared] fill:d includeHealth:section == Battery];
+    _last = d;
     return d;
 }
 @end

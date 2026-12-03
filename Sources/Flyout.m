@@ -554,14 +554,13 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
         [_child dismiss];
 }
 - (void)hover:(NSString *)target rect:(NSRect)rect {
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showChild) object:nil];
     _pendingTarget = target;
     _childAnchor = rect;
     if (!target) {
         [_child dismiss];
         return;
     }
-    [self performSelector:@selector(showChild) withObject:nil afterDelay:.17];
+    [self showChild];
 }
 - (void)showChild {
     if (!_pendingTarget || !_panel.visible)

@@ -36,6 +36,7 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
     Dashboard *_dashboard;
     History *_archive;
     Section _activeSection;
+    NSTimeInterval _detailsDate;
     Details *_details;
     DetailsReader *_reader;
     dispatch_queue_t _worker;
@@ -103,6 +104,19 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
         [_panel setFrame:frame display:YES];
 }
 
+static BOOL needsSectionSample(Section s) {
+    return s == Sensors || s == Network || s == Disk || s == Battery;
+}
+- (void)scheduleSectionSample {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(collectDetails) object:nil];
+    // Slide across cards without queuing a hardware/network scan for each card crossed.
+    if (needsSectionSample(_activeSection))
+        [self performSelector:@selector(collectDetails)
+                   withObject:nil
+                   afterDelay:.05
+                      inModes:@[ NSRunLoopCommonModes ]];
+}
+
 - (void)collectDetails {
     if (!_panel.visible || _collecting)
         return;
@@ -119,19 +133,18 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
                     return;
                 self->_collecting = NO;
                 self->_reader = reader;
-                if (requested != self->_activeSection) {
-                    [self collectDetails];
-                    return;
-                }
                 self->_details = details;
-                [self recordDetails:details];
+                self->_detailsDate = NSDate.date.timeIntervalSinceReferenceDate;
+                [self recordDetails:details section:requested];
                 [self updateDashboard];
+                if (requested != self->_activeSection && needsSectionSample(self->_activeSection))
+                    [self scheduleSectionSample];
             });
         }
     });
 }
 
-- (void)recordDetails:(Details *)d {
+- (void)recordDetails:(Details *)d section:(Section)section {
     double t = NSDate.date.timeIntervalSince1970;
     [_archive add:@"Disk Activity" first:d.diskReadRate second:d.diskWriteRate time:t];
     if ([d.latency hasSuffix:@"ms"])
@@ -143,6 +156,8 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
                 first:100 * d.cores[i].doubleValue
                second:0
                  time:t];
+    if (section != Sensors && section != Battery)
+        return;
     for (NSString *key in d.temperatures)
         [_archive add:key first:d.temperatures[key].doubleValue second:0 time:t];
     for (NSString *key in d.watts)
@@ -155,6 +170,8 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
     if (_panel.visible)
         return;
     _session++;
+    if (NSDate.date.timeIntervalSinceReferenceDate - _detailsDate > 10)
+        _details = nil;
     _activeSection = NoSection;
     _dashboard = [Dashboard new];
     _dashboard.archive = _archive;
@@ -164,8 +181,8 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
         if (!app)
             return;
         app->_activeSection = s;
-        if (s != NoSection && app->_panel.visible)
-            [app collectDetails];
+        if (app->_panel.visible)
+            [app scheduleSectionSample];
     };
     _panel = [[MenuPanel alloc]
         initWithContentRect:NSMakeRect(0, 0, 301, 200)
@@ -213,7 +230,7 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
     _reader = nil;
     _dashboard.sectionChanged = nil;
     [_dashboard dismissFlyouts];
-    _details = nil;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(collectDetails) object:nil];
     _dashboard = nil;
     if (_outsideClick) {
         [NSEvent removeMonitor:_outsideClick];

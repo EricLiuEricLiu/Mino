@@ -12,8 +12,10 @@ static NSDictionary *state(SCDynamicStoreRef store, NSString *key) {
 }
 - (void)updateAddress {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (_lastLookup && now - _lastLookup < (_publicAddress ? 600 : 60))
-        return;
+    @synchronized(self) {
+        if (_lastLookup && now - _lastLookup < (_publicAddress ? 600 : 60))
+            return;
+    }
     _lastLookup = now;
     NSMutableURLRequest *request = [NSMutableURLRequest
         requestWithURL:[NSURL URLWithString:@"https://www.cloudflare.com/cdn-cgi/trace"]];
@@ -21,8 +23,6 @@ static NSDictionary *state(SCDynamicStoreRef store, NSString *key) {
     NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.timeoutIntervalForResource = 3;
     NSURLSession *session = [NSURLSession sessionWithConfiguration:config];
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    __block NSDictionary *address = nil;
     NSURLSessionDataTask *task = [session
         dataTaskWithRequest:request
           completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
@@ -34,17 +34,16 @@ static NSDictionary *state(SCDynamicStoreRef store, NSString *key) {
                       if (parts.count == 2)
                           pairs[parts[0]] = parts[1];
                   }
-                  if (pairs[@"ip"])
-                      address = @{@"public" : pairs[@"ip"], @"country" : pairs[@"loc"] ?: @""};
+                  if (pairs[@"ip"]) {
+                      @synchronized(self) {
+                          self->_publicAddress =
+                              @{@"public" : pairs[@"ip"], @"country" : pairs[@"loc"] ?: @""};
+                      }
+                  }
               }
-              dispatch_semaphore_signal(done);
           }];
     [task resume];
-    // This runs on the serial menu worker. NSURLSession enforces the resource timeout.
-    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     [session finishTasksAndInvalidate];
-    if (address)
-        _publicAddress = address;
 }
 - (NSArray *)processes {
     NSTask *task = [NSTask new];
@@ -123,7 +122,10 @@ static NSDictionary *state(SCDynamicStoreRef store, NSString *key) {
         return [a[@"bsd"] compare:b[@"bsd"]];
     }];
     [self updateAddress];
-    NSMutableDictionary *network = [NSMutableDictionary dictionaryWithDictionary:_publicAddress ?: @{}];
+    NSMutableDictionary *network;
+    @synchronized(self) {
+        network = [NSMutableDictionary dictionaryWithDictionary:_publicAddress ?: @{}];
+    }
     network[@"interfaces"] = interfaces;
     network[@"addresses"] = addresses;
     details.network = network;

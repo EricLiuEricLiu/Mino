@@ -53,6 +53,23 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     NSView *canvas = [(NSScrollView *)dashboard.view documentView];
     NSArray *controls = canvas.accessibilityChildren;
     for (Section section = Network; section < Launchers; section++) {
+        if (section == Memory || section == GPU) {
+            NSRect row = [controls[section] accessibilityFrameInParentSpace];
+            NSPoint point = [canvas convertPoint:NSMakePoint(NSMidX(row), NSMinY(row) + 8) toView:nil];
+            NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                               location:point
+                                          modifierFlags:0
+                                              timestamp:NSProcessInfo.processInfo.systemUptime
+                                           windowNumber:parent.windowNumber
+                                                context:nil
+                                            eventNumber:0
+                                             clickCount:0
+                                               pressure:0];
+            [canvas mouseMoved:move];
+            NSWindow *hovered = parent.childWindows.firstObject;
+            CHECK(hovered.visible);
+            CHECK(NSWidth(hovered.frame) == (section == Memory ? 270 : 272));
+        }
         CHECK([controls[section] accessibilityPerformPress]);
         NSWindow *flyout = parent.childWindows.firstObject;
         CHECK(flyout.visible && parent.childWindows.count == 1);
@@ -70,7 +87,7 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
                                              clickCount:0
                                                pressure:0];
             [detail mouseMoved:move];
-            [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.24]];
+            // Opening either level must finish in the input event, without a dwell timer.
             NSWindow *chart = flyout.childWindows.firstObject;
             CHECK(chart.visible);
             NSView *graph = [(NSScrollView *)chart.contentView documentView];

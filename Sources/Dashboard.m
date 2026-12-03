@@ -403,16 +403,10 @@ static NSString *pageForSection(Section section) {
         return;
     _hovered = section;
     _target = page;
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showPendingSection) object:nil];
-    [self performSelector:@selector(showPendingSection) withObject:nil afterDelay:.20];
+    [self showSection:section];
 }
 - (void)mouseDown:(NSEvent *)event {
     [self mouseMoved:event];
-    [self showPendingSection];
-}
-- (void)showPendingSection {
-    if (_hovered >= 0)
-        [self showSection:_hovered];
 }
 - (void)showSection:(Section)section {
     if (section < 0 || section >= Launchers || !self.window.visible)

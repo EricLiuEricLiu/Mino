@@ -22,14 +22,15 @@ typedef struct {
 } SMCMessage;
 _Static_assert(sizeof(SMCMessage) == 80, "SMC ABI");
 
-extern CFDictionaryRef IOReportCopyChannelsInGroup(CFStringRef, CFStringRef, uint64_t, uint64_t, uint64_t);
+extern CFDictionaryRef IOReportCopyAllChannels(uint64_t, uint64_t);
+extern CFStringRef IOReportChannelGetGroup(CFDictionaryRef);
+extern CFStringRef IOReportChannelGetSubGroup(CFDictionaryRef);
 extern CFTypeRef IOReportCreateSubscription(void *, CFMutableDictionaryRef, CFMutableDictionaryRef *,
                                             uint64_t, CFTypeRef);
 extern CFDictionaryRef IOReportCreateSamples(CFTypeRef, CFDictionaryRef, CFTypeRef);
 extern CFDictionaryRef IOReportCreateSamplesDelta(CFDictionaryRef, CFDictionaryRef, CFTypeRef);
 extern CFStringRef IOReportChannelGetChannelName(CFDictionaryRef);
 extern int64_t IOReportSimpleGetIntegerValue(CFDictionaryRef, int);
-extern void IOReportMergeChannels(CFMutableDictionaryRef, CFDictionaryRef, CFTypeRef);
 extern CFStringRef IOReportChannelGetUnitLabel(CFDictionaryRef);
 extern int IOReportStateGetCount(CFDictionaryRef);
 extern CFStringRef IOReportStateGetNameForIndex(CFDictionaryRef, int);
@@ -63,41 +64,31 @@ extern int64_t IOReportStateGetResidency(CFDictionaryRef, int);
                 IORegistryEntryCreateCFProperty(pmgr, CFSTR("voltage-states5-sram"), NULL, 0));
             IOObjectRelease(pmgr);
         }
-        CFDictionaryRef group =
-            IOReportCopyChannelsInGroup(CFSTR("GPU Stats"), CFSTR("GPU Performance States"), 0, 0, 0);
-        if (group) {
-            CFMutableDictionaryRef mutable = CFDictionaryCreateMutableCopy(NULL, 0, group);
-            CFDictionaryRef display = IOReportCopyChannelsInGroup(CFSTR("DCP"), CFSTR("swap"), 0, 0, 0);
-            if (display) {
-                IOReportMergeChannels(mutable, display, NULL);
-                CFRelease(display);
-            }
-            CFDictionaryRef cpu = IOReportCopyChannelsInGroup(CFSTR("CPU Stats"),
-                                                              CFSTR("CPU Core Performance States"), 0, 0, 0);
-            if (cpu) {
-                IOReportMergeChannels(mutable, cpu, NULL);
-                CFRelease(cpu);
-            }
-            CFDictionaryRef energy = IOReportCopyChannelsInGroup(CFSTR("Energy Model"), NULL, 0, 0, 0);
-            if (energy) {
-                IOReportMergeChannels(mutable, energy, NULL);
-                CFRelease(energy);
-            }
-            // Keep the subscription small. Energy Model alone exposes hundreds of unrelated counters.
-            NSMutableDictionary *report = (__bridge NSMutableDictionary *)mutable;
-            NSMutableArray *selected = [NSMutableArray array];
-            for (id item in report[@"IOReportChannels"]) {
-                NSString *name =
-                    (__bridge NSString *)IOReportChannelGetChannelName((__bridge CFDictionaryRef)item);
-                if ([name hasPrefix:@"ECPU"] || [name hasPrefix:@"PCPU"] || [name hasPrefix:@"subframes("] ||
-                    [name isEqual:@"GPUPH"] || [name isEqual:@"CPU Energy"] || [name isEqual:@"GPU Energy"] ||
-                    [name isEqual:@"ANE"])
-                    [selected addObject:item];
-            }
+        // Each group query walks the registry. Select the four groups from a single enumeration.
+        NSDictionary *inventory = CFBridgingRelease(IOReportCopyAllChannels(0, 0));
+        NSMutableArray *selected = [NSMutableArray array];
+        for (id item in inventory[@"IOReportChannels"]) {
+            CFDictionaryRef channel = (__bridge CFDictionaryRef)item;
+            NSString *group = (__bridge NSString *)IOReportChannelGetGroup(channel);
+            NSString *name = (__bridge NSString *)IOReportChannelGetChannelName(channel);
+            NSString *subgroup = (__bridge NSString *)IOReportChannelGetSubGroup(channel);
+            BOOL cpu = [group isEqual:@"CPU Stats"] && [subgroup isEqual:@"CPU Core Performance States"] &&
+                       ([name hasPrefix:@"ECPU"] || [name hasPrefix:@"PCPU"]);
+            BOOL gpu = [group isEqual:@"GPU Stats"] && [subgroup isEqual:@"GPU Performance States"] &&
+                       [name isEqual:@"GPUPH"];
+            BOOL display =
+                [group isEqual:@"DCP"] && [subgroup isEqual:@"swap"] && [name hasPrefix:@"subframes("];
+            BOOL energy =
+                [group isEqual:@"Energy Model"] &&
+                ([name isEqual:@"CPU Energy"] || [name isEqual:@"GPU Energy"] || [name isEqual:@"ANE"]);
+            if (cpu || gpu || display || energy)
+                [selected addObject:item];
+        }
+        if (selected.count) {
+            NSMutableDictionary *report = [inventory mutableCopy];
             report[@"IOReportChannels"] = selected;
-            _subscription = IOReportCreateSubscription(NULL, mutable, &_channels, 0, NULL);
-            CFRelease(mutable);
-            CFRelease(group);
+            _subscription = IOReportCreateSubscription(NULL, (__bridge CFMutableDictionaryRef)report,
+                                                       &_channels, 0, NULL);
         }
     }
     return self;
