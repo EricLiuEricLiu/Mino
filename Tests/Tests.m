@@ -1,0 +1,137 @@
+#import "Readout.h"
+#import "Dashboard.h"
+#import <unistd.h>
+
+#define CHECK(x)                                                                                             \
+    do {                                                                                                     \
+        if (!(x)) {                                                                                          \
+            NSLog(@"Failed on line %d: %s", __LINE__, #x);                                                   \
+            return 1;                                                                                        \
+        }                                                                                                    \
+    } while (0)
+
+static int checkHistory(void) {
+    NSURL *url = [NSURL
+        fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+    NSTimeInterval t = 1800000000;
+    History *history = [[History alloc] initWithArchiveAtURL:url];
+    [history add:@"CPU" first:10 second:2 time:t];
+    [history add:@"CPU" first:30 second:6 time:t + 1];
+    [history checkpoint:YES];
+    History *reopened = [[History alloc] initWithArchiveAtURL:url];
+    [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+    for (NSUInteger index = 0; index < History.rangeNames.count; index++) {
+        NSData *data = [reopened points:@"CPU" range:index time:t + 1];
+        const GraphPoint *p = data.bytes;
+        NSUInteger n = data.length / sizeof(GraphPoint);
+        CHECK(n > 1 && p[n - 1].first == 20 && p[n - 1].second == 4 && isnan(p[n - 2].first));
+    }
+    NSData *empty = [reopened points:@"CPU" range:0 time:t + 4000];
+    const GraphPoint *points = empty.bytes;
+    for (NSUInteger i = 0; i < empty.length / sizeof(*points); i++)
+        CHECK(isnan(points[i].first));
+    return 0;
+}
+
+static int checkFlyouts(SystemSample sample, BatterySample battery) {
+    Dashboard *dashboard = [Dashboard new];
+    dashboard.archive = [History new];
+    NSPanel *parent =
+        [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 301, 650)
+                                   styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                     backing:NSBackingStoreBuffered
+                                       defer:NO];
+    parent.contentViewController = dashboard;
+    [dashboard sizeForScreen:NSScreen.mainScreen];
+    Details *d = [Details new];
+    d.accessories = @{@"Left" : @74, @"Case" : @100, @"Right" : @72};
+    [dashboard update:sample
+              battery:battery
+              history:[NSData dataWithBytes:&sample length:sizeof(sample)]
+              details:d];
+    [parent orderBack:nil];
+    NSView *canvas = [(NSScrollView *)dashboard.view documentView];
+    NSArray *controls = canvas.accessibilityChildren;
+    for (Section section = Network; section < Launchers; section++) {
+        CHECK([controls[section] accessibilityPerformPress]);
+        NSWindow *flyout = parent.childWindows.firstObject;
+        CHECK(flyout.visible && parent.childWindows.count == 1);
+        NSView *detail = [(NSScrollView *)flyout.contentView documentView];
+        CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) >= 220);
+        if (section == CPU) {
+            NSPoint point = [detail convertPoint:NSMakePoint(50, 40) toView:nil];
+            NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                               location:point
+                                          modifierFlags:0
+                                              timestamp:NSProcessInfo.processInfo.systemUptime
+                                           windowNumber:flyout.windowNumber
+                                                context:nil
+                                            eventNumber:0
+                                             clickCount:0
+                                               pressure:0];
+            [detail mouseMoved:move];
+            [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.24]];
+            NSWindow *chart = flyout.childWindows.firstObject;
+            CHECK(chart.visible);
+            NSView *graph = [(NSScrollView *)chart.contentView documentView];
+            NSPopUpButton *selector = nil;
+            for (NSView *view in graph.subviews)
+                if ([view isKindOfClass:NSPopUpButton.class])
+                    selector = (NSPopUpButton *)view;
+            CHECK(selector.numberOfItems == (NSInteger)History.rangeNames.count);
+            [selector selectItemAtIndex:3];
+            CHECK([selector sendAction:selector.action to:selector.target]);
+        }
+    }
+    [dashboard dismissFlyouts];
+    CHECK(parent.childWindows.count == 0);
+    [parent orderOut:nil];
+    return 0;
+}
+
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        SystemSample sample = {.upload = 11000, .download = 32000, .cpu = 17, .gpu = 37, .memory = 33};
+        BatterySample battery = {.percent = 39, .minutes = 121};
+        Readout *readout = [[Readout alloc] initWithSystem:sample battery:battery];
+        NSArray *reference = @[ @"11 KB/s", @"32 KB/s", @"17%", @"37%", @"33%", @"2:01", @"39%" ];
+        CHECK([readout.fields isEqual:reference]);
+        CHECK(readout.image.isTemplate && readout.image.size.height == 22);
+        CHECK([readout.image TIFFRepresentation].length > 0);
+        CGFloat referenceWidth = readout.image.size.width;
+
+        sample.upload = 6123456;
+        sample.download = 0;
+        sample.cpu = 100;
+        battery.minutes = -1;
+        battery.externalPower = YES;
+        readout = [[Readout alloc] initWithSystem:sample battery:battery];
+        CHECK([readout.fields[0] isEqual:@"6.1 MB/s"]);
+        CHECK([readout.fields[1] isEqual:@"0 KB/s"]);
+        CHECK([readout.fields[5] isEqual:@"AC"]);
+        CHECK(readout.image.size.width >= referenceWidth);
+
+        battery.charging = YES;
+        sample.gpu = -1;
+        readout = [[Readout alloc] initWithSystem:sample battery:battery];
+        CHECK([readout.fields[3] isEqual:@"—"] && [readout.fields[5] isEqual:@"—"]);
+
+        Sampler *sampler = [Sampler new];
+        SystemSample first = [sampler sample];
+        CHECK(first.cpu == -1 && first.upload == -1 && first.download == -1);
+        usleep(250000);
+        SystemSample second = [sampler sample];
+        CHECK(second.cpu >= 0 && second.cpu <= 100);
+        CHECK(second.memory >= 0 && second.memory <= 100);
+        CHECK(second.upload >= 0 && second.download >= 0);
+        CHECK(second.gpu >= -1 && second.gpu <= 100);
+        [sampler resetIntervals];
+        CHECK([sampler sample].cpu == -1);
+        CHECK(checkHistory() == 0);
+        CHECK(checkFlyouts(second, battery) == 0);
+        NSLog(
+            @"Passed readout, live sampling, sleep baselines, saved history, and flyout navigation checks.");
+    }
+    return 0;
+}

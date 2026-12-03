@@ -1,0 +1,337 @@
+#import <AppKit/AppKit.h>
+#import <IOKit/ps/IOPowerSources.h>
+#import "Dashboard.h"
+
+@interface MenuPanel : NSPanel
+@end
+@implementation MenuPanel
+- (BOOL)canBecomeKeyWindow {
+    return YES;
+}
+- (void)cancelOperation:(id)sender {
+    (void)sender;
+    [self close];
+}
+@end
+
+@interface StatsMenu : NSObject <NSApplicationDelegate, NSWindowDelegate>
+- (void)powerChanged;
+@end
+
+static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context powerChanged]; }
+
+@implementation StatsMenu {
+    NSStatusItem *_item;
+    Sampler *_sampler;
+    SystemSample _system;
+    BatterySample _battery;
+    NSArray *_lastFields;
+    NSTimer *_timer;
+    CFRunLoopSourceRef _powerSource;
+    BOOL _displaySleeping;
+    BOOL _systemSleeping;
+    NSMutableData *_history;
+    MenuPanel *_panel;
+    id _outsideClick;
+    Dashboard *_dashboard;
+    History *_archive;
+    Section _activeSection;
+    Details *_details;
+    DetailsReader *_reader;
+    dispatch_queue_t _worker;
+    NSUInteger _session;
+    BOOL _collecting;
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    (void)note;
+    _sampler = [Sampler new];
+    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                          inDomains:NSUserDomainMask]
+                         .firstObject;
+    _archive = [[History alloc]
+        initWithArchiveAtURL:[support URLByAppendingPathComponent:@"Stats Menu/History.plist"]];
+    _activeSection = NoSection;
+    _history = [NSMutableData data];
+    _worker = dispatch_queue_create("local.statsmenu.details", DISPATCH_QUEUE_SERIAL);
+    _item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    _item.autosaveName = @"Combined";
+    _item.button.target = self;
+    _item.button.action = @selector(statusClick:);
+    [_item.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+    _item.button.imagePosition = NSImageOnly;
+    _item.button.toolTip = @"Stats Menu";
+    _item.button.imageScaling = NSImageScaleNone;
+
+    _powerSource = IOPSNotificationCreateRunLoopSource(powerSourceChanged, (__bridge void *)self);
+    if (_powerSource)
+        CFRunLoopAddSource(CFRunLoopGetMain(), _powerSource, kCFRunLoopCommonModes);
+    NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
+    for (NSNotificationName name in @[
+             NSWorkspaceWillSleepNotification, NSWorkspaceDidWakeNotification,
+             NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification
+         ]) {
+        [center addObserver:self selector:@selector(sleepStateChanged:) name:name object:nil];
+    }
+    [center addObserver:self
+               selector:@selector(dismissDashboard:)
+                   name:NSWorkspaceActiveSpaceDidChangeNotification
+                 object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(dismissDashboard:)
+                                               name:NSApplicationDidChangeScreenParametersNotification
+                                             object:nil];
+    [self startSampling];
+}
+- (void)dismissDashboard:(NSNotification *)note {
+    (void)note;
+    [_panel close];
+}
+
+- (void)updateDashboard {
+    [_dashboard update:_system battery:_battery history:[_history copy] details:_details];
+    NSSize size = _dashboard.preferredContentSize;
+    NSScreen *screen = _item.button.window.screen ?: NSScreen.mainScreen;
+    if (!screen)
+        return;
+    NSRect visible = screen.visibleFrame;
+    NSRect button = [_item.button.window convertRectToScreen:[_item.button convertRect:_item.button.bounds
+                                                                                toView:nil]];
+    CGFloat x = MAX(NSMinX(visible), MIN(NSMinX(button), NSMaxX(visible) - size.width));
+    NSRect frame = NSMakeRect(x, NSMaxY(visible) - size.height, size.width, size.height);
+    if (!NSEqualRects(frame, _panel.frame))
+        [_panel setFrame:frame display:YES];
+}
+
+- (void)collectDetails {
+    if (!_panel.visible || _collecting)
+        return;
+    _collecting = YES;
+    NSUInteger session = _session;
+    DetailsReader *existing = _reader;
+    Section requested = _activeSection;
+    dispatch_async(_worker, ^{
+        @autoreleasepool {
+            DetailsReader *reader = existing ?: [DetailsReader new];
+            Details *details = [reader readForSection:requested];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (session != self->_session)
+                    return;
+                self->_collecting = NO;
+                self->_reader = reader;
+                if (requested != self->_activeSection) {
+                    [self collectDetails];
+                    return;
+                }
+                self->_details = details;
+                [self recordDetails:details];
+                [self updateDashboard];
+            });
+        }
+    });
+}
+
+- (void)recordDetails:(Details *)d {
+    double t = NSDate.date.timeIntervalSince1970;
+    [_archive add:@"Disk Activity" first:d.diskReadRate second:d.diskWriteRate time:t];
+    if ([d.latency hasSuffix:@"ms"])
+        [_archive add:@"Ping" first:d.latency.doubleValue second:0 time:t];
+    if (d.load.length && ![d.load isEqual:@"—"])
+        [_archive add:@"Load" first:d.load.doubleValue second:0 time:t];
+    for (NSUInteger i = 0; i < d.cores.count; i++)
+        [_archive add:[NSString stringWithFormat:@"Core %lu", i + 1]
+                first:100 * d.cores[i].doubleValue
+               second:0
+                 time:t];
+    for (NSString *key in d.temperatures)
+        [_archive add:key first:d.temperatures[key].doubleValue second:0 time:t];
+    for (NSString *key in d.watts)
+        [_archive add:[@"Power – " stringByAppendingString:key]
+                first:d.watts[key].doubleValue
+               second:0
+                 time:t];
+}
+- (void)openDashboard {
+    if (_panel.visible)
+        return;
+    _session++;
+    _activeSection = NoSection;
+    _dashboard = [Dashboard new];
+    _dashboard.archive = _archive;
+    __weak StatsMenu *owner = self;
+    _dashboard.sectionChanged = ^(Section s) {
+        StatsMenu *app = owner;
+        if (!app)
+            return;
+        app->_activeSection = s;
+        if (s != NoSection && app->_panel.visible)
+            [app collectDetails];
+    };
+    _panel = [[MenuPanel alloc]
+        initWithContentRect:NSMakeRect(0, 0, 301, 200)
+                  styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
+    _panel.releasedWhenClosed = NO;
+    _panel.opaque = NO;
+    _panel.backgroundColor = NSColor.clearColor;
+    _panel.level = NSPopUpMenuWindowLevel;
+    _panel.hasShadow = YES;
+    _panel.hidesOnDeactivate = NO;
+    _panel.delegate = self;
+    _panel.contentViewController = _dashboard;
+    _dashboard.view.wantsLayer = YES;
+    _dashboard.view.layer.cornerRadius = 10;
+    _dashboard.view.layer.masksToBounds = YES;
+    [_dashboard sizeForScreen:_item.button.window.screen ?: NSScreen.mainScreen];
+    [self updateDashboard];
+    [_panel makeKeyAndOrderFront:nil];
+    [_item.button highlight:YES];
+    __weak StatsMenu *weakSelf = self;
+    _outsideClick =
+        [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown |
+                                                       NSEventMaskOtherMouseDown
+                                               handler:^(NSEvent *event) {
+                                                   (void)event;
+                                                   StatsMenu *owner = weakSelf;
+                                                   if (!owner)
+                                                       return;
+                                                   NSStatusBarButton *button = owner->_item.button;
+                                                   NSRect anchor = [button.window
+                                                       convertRectToScreen:[button convertRect:button.bounds
+                                                                                        toView:nil]];
+                                                   if (!NSPointInRect(NSEvent.mouseLocation, anchor))
+                                                       [owner->_panel close];
+                                               }];
+    [self collectDetails];
+}
+
+- (void)windowWillClose:(NSNotification *)note {
+    (void)note;
+    _session++;
+    _collecting = NO;
+    _reader = nil;
+    _dashboard.sectionChanged = nil;
+    [_dashboard dismissFlyouts];
+    _details = nil;
+    _dashboard = nil;
+    if (_outsideClick) {
+        [NSEvent removeMonitor:_outsideClick];
+        _outsideClick = nil;
+    }
+    [_item.button highlight:NO];
+    _panel = nil;
+}
+
+- (void)statusClick:(id)sender {
+    NSEvent *event = NSApp.currentEvent;
+    if (event.type == NSEventTypeRightMouseUp || (event.modifierFlags & NSEventModifierFlagControl)) {
+        [_panel close];
+        NSMenu *menu = [NSMenu new];
+        [menu addItemWithTitle:@"Quit Stats Menu" action:@selector(terminate:) keyEquivalent:@"q"];
+        [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -2) inView:sender];
+    } else if (_panel.visible) {
+        [_panel close];
+    } else {
+        [self openDashboard];
+    }
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    (void)app;
+    (void)visible;
+    [self openDashboard];
+    return NO;
+}
+
+- (void)render {
+    Readout *readout = [[Readout alloc] initWithSystem:_system battery:_battery];
+    if ([readout.fields isEqual:_lastFields])
+        return;
+    _lastFields = readout.fields;
+    NSImage *image = readout.image;
+    if (_item.length != image.size.width + 5)
+        _item.length = image.size.width + 5;
+    _item.button.image = image;
+    [_item.button setAccessibilityLabel:readout.accessibilityLabel];
+}
+
+- (void)powerChanged {
+    if (_systemSleeping || _displaySleeping)
+        return;
+    _battery = currentBattery();
+    [self render];
+    if (_panel.visible)
+        [self updateDashboard];
+}
+
+- (void)tick:(NSTimer *)timer {
+    (void)timer;
+    if (!_powerSource)
+        _battery = currentBattery();
+    _system = [_sampler sample];
+    [_archive recordSystem:_system battery:_battery at:NSDate.date.timeIntervalSince1970];
+    [_archive checkpoint:NO];
+    if (_system.cpu >= 0 || _system.upload >= 0) {
+        if (_history.length >= 89 * sizeof(_system))
+            [_history replaceBytesInRange:NSMakeRange(0, sizeof(_system)) withBytes:NULL length:0];
+        [_history appendBytes:&_system length:sizeof(_system)];
+    }
+    if (_panel.visible) {
+        [self updateDashboard];
+        [self collectDetails];
+    }
+    [self render];
+}
+
+- (void)startSampling {
+    [_sampler resetIntervals];
+    _battery = currentBattery();
+    [self tick:nil];
+    _timer = [NSTimer timerWithTimeInterval:3 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
+    _timer.tolerance = 0.25;
+    [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+}
+
+- (void)sleepStateChanged:(NSNotification *)note {
+    if ([note.name isEqual:NSWorkspaceWillSleepNotification])
+        _systemSleeping = YES;
+    if ([note.name isEqual:NSWorkspaceDidWakeNotification])
+        _systemSleeping = NO;
+    if ([note.name isEqual:NSWorkspaceScreensDidSleepNotification])
+        _displaySleeping = YES;
+    if ([note.name isEqual:NSWorkspaceScreensDidWakeNotification])
+        _displaySleeping = NO;
+    if (_systemSleeping || _displaySleeping) {
+        [_panel close];
+        [_timer invalidate];
+        _timer = nil;
+    } else if (!_timer) {
+        [self startSampling];
+    }
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note {
+    [_archive checkpoint:YES];
+    (void)note;
+    [_panel close];
+    [_timer invalidate];
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+    if (_powerSource) {
+        CFRunLoopSourceInvalidate(_powerSource);
+        CFRelease(_powerSource);
+    }
+}
+@end
+
+int main(void) {
+    @autoreleasepool {
+        NSApplication *app = NSApplication.sharedApplication;
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        __attribute__((objc_precise_lifetime)) StatsMenu *delegate = [StatsMenu new];
+        app.delegate = delegate;
+        [app run];
+    }
+    return 0;
+}

@@ -1,0 +1,130 @@
+#import "Readout.h"
+#import <CoreText/CoreText.h>
+
+static NSString *percentage(int value) {
+    return value < 0 ? @"—" : [NSString stringWithFormat:@"%d%%", value];
+}
+
+static NSString *rate(double bytes) {
+    if (bytes < 0 || !isfinite(bytes))
+        return @"—";
+    if (bytes < 1e6)
+        return [NSString stringWithFormat:@"%.0f KB/s", floor(bytes / 1000)];
+    if (bytes < 1e9)
+        return [NSString stringWithFormat:@"%.1f MB/s", bytes / 1e6];
+    return [NSString stringWithFormat:@"%.1f GB/s", bytes / 1e9];
+}
+
+static NSString *batteryTime(BatterySample battery) {
+    if (battery.percent < 0)
+        return @"—";
+    if (battery.externalPower && !battery.charging)
+        return @"AC";
+    if (battery.minutes < 0)
+        return @"—";
+    return [NSString stringWithFormat:@"%d:%02d", battery.minutes / 60, battery.minutes % 60];
+}
+
+static NSDictionary *textStyle(CGFloat size) {
+    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:size weight:NSFontWeightRegular];
+    return @{
+        NSFontAttributeName : font,
+        NSForegroundColorAttributeName : NSColor.blackColor,
+        NSStrokeWidthAttributeName : @(-2.0)
+    };
+}
+
+static void drawText(NSString *text, NSDictionary *style, CGFloat x, CGFloat baseline, BOOL rightAligned) {
+    NSAttributedString *string = [[NSAttributedString alloc] initWithString:text attributes:style];
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)string);
+    if (rightAligned)
+        x -= CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+    CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+    CGContextSetTextPosition(ctx, x, baseline);
+    CTLineDraw(line, ctx);
+    CFRelease(line);
+}
+
+static void drawArrow(CGFloat center, BOOL up) {
+    CGFloat tip = center + (up ? 3 : -3);
+    CGFloat tail = center + (up ? -3 : 3);
+    CGFloat wing = tip + (up ? -2.3 : 2.3);
+    NSBezierPath *path = NSBezierPath.bezierPath;
+    path.lineWidth = 1.1;
+    path.lineCapStyle = NSLineCapStyleRound;
+    path.lineJoinStyle = NSLineJoinStyleRound;
+    [path moveToPoint:NSMakePoint(3.5, tail)];
+    [path lineToPoint:NSMakePoint(3.5, tip)];
+    [path moveToPoint:NSMakePoint(1.2, wing)];
+    [path lineToPoint:NSMakePoint(3.5, tip)];
+    [path lineToPoint:NSMakePoint(5.8, wing)];
+    [path stroke];
+}
+
+@implementation Readout {
+    NSArray<NSString *> *_fields;
+}
+
+- (instancetype)initWithSystem:(SystemSample)system battery:(BatterySample)battery {
+    if ((self = [super init])) {
+        _fields = @[
+            rate(system.upload), rate(system.download), percentage(system.cpu), percentage(system.gpu),
+            percentage(system.memory), batteryTime(battery), percentage(battery.percent)
+        ];
+    }
+    return self;
+}
+
+- (NSArray<NSString *> *)fields {
+    return _fields;
+}
+
+- (NSString *)accessibilityLabel {
+    return [NSString
+        stringWithFormat:@"Upload %@, download %@, CPU %@, GPU %@, memory %@, battery %@, power time %@",
+                         _fields[0], _fields[1], _fields[2], _fields[3], _fields[4], _fields[6], _fields[5]];
+}
+
+- (NSImage *)image {
+    static NSDictionary *small, *label, *value;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        small = textStyle(9);
+        label = textStyle(8);
+        value = textStyle(11);
+    });
+    NSArray<NSString *> *f = _fields;
+    // Only widen a column if its actual content would collide with the next one.
+    CGFloat rateWidth = MAX([f[0] sizeWithAttributes:small].width, [f[1] sizeWithAttributes:small].width);
+    CGFloat rateEnd = MAX(52.5, 9 + ceil(rateWidth));
+    CGFloat cpu = rateEnd + 5.5;
+    CGFloat gpu = cpu + MAX(30, ceil([f[2] sizeWithAttributes:value].width) + 3);
+    CGFloat mem = gpu + MAX(30, ceil([f[3] sizeWithAttributes:value].width) + 3);
+    CGFloat power = mem + MAX(30, ceil([f[4] sizeWithAttributes:value].width) + 3);
+    CGFloat powerWidth = MAX([f[5] sizeWithAttributes:small].width, [f[6] sizeWithAttributes:small].width);
+    NSSize size = NSMakeSize(power + MAX(21, ceil(powerWidth)), 22);
+    NSImage *image = [NSImage imageWithSize:size
+                                    flipped:NO
+                             drawingHandler:^BOOL(NSRect rect) {
+                                 (void)rect;
+                                 CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+                                 CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
+                                 [NSColor.blackColor setStroke];
+                                 drawArrow(16.5, YES);
+                                 drawArrow(5.5, NO);
+                                 drawText(f[0], small, rateEnd, 13, YES);
+                                 drawText(f[1], small, rateEnd, 2, YES);
+                                 drawText(@"CPU", label, cpu, 13.5, NO);
+                                 drawText(@"GPU", label, gpu, 13.5, NO);
+                                 drawText(@"MEM", label, mem, 13.5, NO);
+                                 drawText(f[2], value, cpu, 2, NO);
+                                 drawText(f[3], value, gpu, 2, NO);
+                                 drawText(f[4], value, mem, 2, NO);
+                                 drawText(f[5], small, power, 13, NO);
+                                 drawText(f[6], small, power, 2, NO);
+                                 return YES;
+                             }];
+    image.template = YES;
+    return image;
+}
+@end
