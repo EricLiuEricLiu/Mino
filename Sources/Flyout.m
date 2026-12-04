@@ -464,7 +464,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
         _panel.hidesOnDeactivate = NO;
         _panel.opaque = NO;
         _panel.backgroundColor = NSColor.clearColor;
-        _panel.hasShadow = YES;
+        _panel.hasShadow = NO;
         _panel.level = NSPopUpMenuWindowLevel;
         _scroll = [[MenuScrollView alloc] initWithFrame:_panel.contentView.bounds];
         _panel.contentView = _scroll;

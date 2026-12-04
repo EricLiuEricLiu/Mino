@@ -193,7 +193,7 @@ static BOOL needsSectionSample(Section s) {
     _panel.opaque = NO;
     _panel.backgroundColor = NSColor.clearColor;
     _panel.level = NSPopUpMenuWindowLevel;
-    _panel.hasShadow = YES;
+    _panel.hasShadow = NO;
     _panel.hidesOnDeactivate = NO;
     _panel.delegate = self;
     _panel.contentViewController = _dashboard;

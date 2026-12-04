@@ -1,7 +1,48 @@
 #import "MenuSurface.h"
+#import <QuartzCore/QuartzCore.h>
+
+static CGFloat edgeOpacity(CGFloat distance) {
+    // A clear rim leaves the desktop untouched at the window boundary.
+    CGFloat t = MIN(1, MAX(0, (distance - 2) / 22));
+    return t * t * (3 - 2 * t);
+}
+
+static NSImage *backdropMask(void) {
+    static NSImage *mask;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const NSInteger width = 65, height = 129;
+        NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                           pixelsWide:width
+                                                                           pixelsHigh:height
+                                                                        bitsPerSample:8
+                                                                      samplesPerPixel:2
+                                                                             hasAlpha:YES
+                                                                             isPlanar:NO
+                                                                       colorSpaceName:NSDeviceWhiteColorSpace
+                                                                          bytesPerRow:0
+                                                                         bitsPerPixel:0];
+        for (NSInteger y = 0; y < height; y++) {
+            unsigned char *row = bitmap.bitmapData + y * bitmap.bytesPerRow;
+            CGFloat vertical = edgeOpacity(MIN(y, height - 1 - y));
+            CGFloat strength = .88 - .40 * y / (height - 1);
+            for (NSInteger x = 0; x < width; x++) {
+                CGFloat horizontal = edgeOpacity(MIN(x, width - 1 - x));
+                unsigned char alpha = (unsigned char)lround(255 * horizontal * vertical * strength);
+                row[x * 2] = row[x * 2 + 1] = alpha;
+            }
+        }
+        mask = [[NSImage alloc] initWithSize:NSMakeSize(width, height)];
+        [mask addRepresentation:bitmap];
+        mask.capInsets = NSEdgeInsetsMake(24, 24, 24, 24);
+        mask.resizingMode = NSImageResizingModeStretch;
+    });
+    return mask;
+}
 
 @implementation MenuScrollView {
     NSVisualEffectView *_backdrop;
+    CAGradientLayer *_scrollFade;
 }
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -12,32 +53,53 @@
         self.contentView.drawsBackground = NO;
         self.borderType = NSNoBorder;
         self.wantsLayer = YES;
-        self.layer.cornerRadius = 18;
-        self.layer.cornerCurve = kCACornerCurveContinuous;
-        self.layer.masksToBounds = YES;
 
         _backdrop = [[NSVisualEffectView alloc] initWithFrame:self.bounds];
         _backdrop.blendingMode = NSVisualEffectBlendingModeBehindWindow;
         _backdrop.state = NSVisualEffectStateActive;
         _backdrop.material = NSVisualEffectMaterialPopover;
         _backdrop.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        _backdrop.maskImage =
-            [NSImage imageWithSize:NSMakeSize(2, 256)
-                           flipped:NO
-                    drawingHandler:^BOOL(NSRect rect) {
-                        NSGradient *fade = [[NSGradient alloc]
-                            initWithStartingColor:[NSColor.whiteColor colorWithAlphaComponent:.38]
-                                      endingColor:NSColor.whiteColor];
-                        [fade drawInRect:rect angle:90];
-                        return YES;
-                    }];
+        _backdrop.maskImage = backdropMask();
         [self addSubview:_backdrop positioned:NSWindowBelow relativeTo:self.contentView];
+
+        // A partial glass card should fade away as it scrolls across the viewport edge.
+        self.contentView.wantsLayer = YES;
+        _scrollFade = [CAGradientLayer layer];
+        id clear = (__bridge id)NSColor.clearColor.CGColor, solid = (__bridge id)NSColor.whiteColor.CGColor;
+        _scrollFade.colors = @[ clear, clear, solid, solid, clear, clear ];
+        [self updateScrollFade];
     }
     return self;
+}
+- (void)reflectScrolledClipView:(NSClipView *)clip {
+    [super reflectScrolledClipView:clip];
+    if (clip == self.contentView)
+        [self updateScrollFade];
+}
+- (void)updateScrollFade {
+    NSRect bounds = self.contentView.bounds;
+    if (!_scrollFade || NSHeight(bounds) < 1)
+        return;
+    if (NSHeight([self.documentView frame]) <= NSHeight(bounds)) {
+        self.contentView.layer.mask = nil;
+        return;
+    }
+    if (self.contentView.layer.mask == _scrollFade && NSEqualRects(_scrollFade.frame, bounds))
+        return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (NSHeight(_scrollFade.frame) != NSHeight(bounds)) {
+        CGFloat clear = MIN(.1, 2 / NSHeight(bounds)), solid = MIN(.4, 8 / NSHeight(bounds));
+        _scrollFade.locations = @[ @0, @(clear), @(solid), @(1 - solid), @(1 - clear), @1 ];
+    }
+    _scrollFade.frame = bounds;
+    self.contentView.layer.mask = _scrollFade;
+    [CATransaction commit];
 }
 - (void)tile {
     [super tile];
     _backdrop.frame = self.bounds;
+    [self updateScrollFade];
 }
 @end
 

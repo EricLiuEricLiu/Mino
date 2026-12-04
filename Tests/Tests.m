@@ -1,5 +1,6 @@
 #import "Readout.h"
 #import "Dashboard.h"
+#import "MenuSurface.h"
 #import <unistd.h>
 
 #define CHECK(x)                                                                                             \
@@ -72,6 +73,21 @@ static int checkMemoryRing(NSView *view) {
     return 0;
 }
 
+static int checkScrollFade(void) {
+    MenuScrollView *scroll = [[MenuScrollView alloc] initWithFrame:NSMakeRect(0, 0, 270, 180)];
+    NSView *document = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 270, 490)];
+    scroll.documentView = document;
+    [scroll tile];
+    NSClipView *clip = scroll.contentView;
+    [clip scrollToPoint:NSMakePoint(0, 77)];
+    [scroll reflectScrolledClipView:clip];
+    CHECK(clip.bounds.origin.y == 77 && clip.layer.mask && NSEqualRects(clip.bounds, clip.layer.mask.frame));
+    [document setFrameSize:NSMakeSize(270, 140)];
+    [scroll tile];
+    CHECK(clip.layer.mask == nil);
+    return 0;
+}
+
 static int checkFlyouts(SystemSample sample, BatterySample battery) {
     Dashboard *dashboard = [Dashboard new];
     dashboard.archive = [History new];
@@ -112,14 +128,24 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         }
         CHECK([controls[section] accessibilityPerformPress]);
         NSWindow *flyout = parent.childWindows.firstObject;
-        CHECK(flyout.visible && parent.childWindows.count == 1);
+        CHECK(flyout.visible && !flyout.hasShadow && parent.childWindows.count == 1);
         [flyout.contentView layoutSubtreeIfNeeded];
         NSView *backdrop = firstSubviewOfClass(flyout.contentView, NSVisualEffectView.class);
         CHECK(backdrop && NSEqualRects(backdrop.frame, flyout.contentView.bounds));
         NSView *detail = [(NSScrollView *)flyout.contentView documentView];
         CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) >= 170);
-        if (section == Memory)
+        if (section == Memory) {
+            NSImage *mask = ((NSVisualEffectView *)backdrop).maskImage;
+            NSBitmapImageRep *pixels = [NSBitmapImageRep imageRepWithData:mask.TIFFRepresentation];
+            CHECK(pixels != nil);
+            NSInteger w = pixels.pixelsWide, h = pixels.pixelsHigh;
+            CHECK([pixels colorAtX:w / 2 y:h / 2].alphaComponent > .5);
+            CHECK([pixels colorAtX:0 y:h / 2].alphaComponent == 0);
+            CHECK([pixels colorAtX:w - 1 y:h / 2].alphaComponent == 0);
+            CHECK([pixels colorAtX:w / 2 y:0].alphaComponent == 0);
+            CHECK([pixels colorAtX:w / 2 y:h - 1].alphaComponent == 0);
             CHECK(checkMemoryRing(detail) == 0);
+        }
         if (section == CPU) {
             NSPoint point = [detail convertPoint:NSMakePoint(50, 40) toView:nil];
             NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
@@ -134,7 +160,7 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
             [detail mouseMoved:move];
             // Opening either level must finish in the input event, without a dwell timer.
             NSWindow *chart = flyout.childWindows.firstObject;
-            CHECK(chart.visible);
+            CHECK(chart.visible && !chart.hasShadow);
             NSView *graph = [(NSScrollView *)chart.contentView documentView];
             NSPopUpButton *selector = (NSPopUpButton *)firstSubviewOfClass(graph, NSPopUpButton.class);
             CHECK([graph hitTest:[selector convertPoint:NSMakePoint(NSMidX(selector.bounds),
@@ -192,6 +218,7 @@ int main(void) {
         [sampler resetIntervals];
         CHECK([sampler sample].cpu == -1);
         CHECK(checkHistory() == 0);
+        CHECK(checkScrollFade() == 0);
         CHECK(checkFlyouts(second, battery) == 0);
         NSLog(
             @"Passed readout, live sampling, sleep baselines, saved history, and flyout navigation checks.");
