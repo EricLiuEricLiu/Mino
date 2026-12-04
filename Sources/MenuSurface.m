@@ -1,6 +1,8 @@
 #import "MenuSurface.h"
 #import <QuartzCore/QuartzCore.h>
 
+static const CGFloat sectionCornerRadius = 11;
+
 static CGFloat edgeOpacity(CGFloat distance) {
     // A clear rim leaves the desktop untouched at the window boundary.
     CGFloat t = MIN(1, MAX(0, (distance - 2) / 22));
@@ -166,7 +168,7 @@ static NSImage *backdropMask(void) {
         if (@available(macOS 26, *)) {
             NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:frame];
             glass.style = NSGlassEffectViewStyleClear;
-            glass.cornerRadius = 14;
+            glass.cornerRadius = sectionCornerRadius;
             glass.contentView = content;
             surface = glass;
         } else {
@@ -175,7 +177,7 @@ static NSImage *backdropMask(void) {
             frost.material = NSVisualEffectMaterialMenu;
             frost.state = NSVisualEffectStateActive;
             frost.wantsLayer = YES;
-            frost.layer.cornerRadius = 14;
+            frost.layer.cornerRadius = sectionCornerRadius;
             frost.layer.masksToBounds = YES;
             [frost addSubview:content];
             surface = frost;
@@ -210,33 +212,3 @@ static NSImage *backdropMask(void) {
     (void)frame;
 }
 @end
-
-NSImage *monochromeMenuIcon(NSImage *image) {
-    NSSize size = image.size;
-    if (!image || image.isTemplate || size.width <= 0 || size.height <= 0)
-        return image;
-    CGFloat scale = 32 / MAX(size.width, size.height);
-    NSSize fitted = NSMakeSize(MAX(1, round(size.width * scale)), MAX(1, round(size.height * scale)));
-    NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
-                                                                       pixelsWide:fitted.width * 2
-                                                                       pixelsHigh:fitted.height * 2
-                                                                    bitsPerSample:8
-                                                                  samplesPerPixel:2
-                                                                         hasAlpha:YES
-                                                                         isPlanar:NO
-                                                                   colorSpaceName:NSDeviceWhiteColorSpace
-                                                                      bytesPerRow:0
-                                                                     bitsPerPixel:0];
-    NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
-    if (!context)
-        return image;
-    [NSGraphicsContext saveGraphicsState];
-    NSGraphicsContext.currentContext = context;
-    context.imageInterpolation = NSImageInterpolationHigh;
-    [image drawInRect:NSMakeRect(0, 0, bitmap.pixelsWide, bitmap.pixelsHigh)];
-    [NSGraphicsContext restoreGraphicsState];
-    bitmap.size = fitted;
-    NSImage *result = [[NSImage alloc] initWithSize:fitted];
-    [result addRepresentation:bitmap];
-    return result;
-}

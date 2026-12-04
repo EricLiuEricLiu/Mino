@@ -184,9 +184,7 @@ static NSString *pageForSection(Section section) {
             NSImage *icon = ownMenu ? [NSImage imageWithSystemSymbolName:@"chart.bar.xaxis"
                                                 accessibilityDescription:name]
                                     : [NSWorkspace.sharedWorkspace iconForFile:url.path];
-            NSButton *button = [NSButton buttonWithImage:monochromeMenuIcon(icon)
-                                                  target:self
-                                                  action:@selector(launch:)];
+            NSButton *button = [NSButton buttonWithImage:icon target:self action:@selector(launch:)];
             button.bordered = NO;
             button.imagePosition = NSImageOnly;
             button.imageScaling = NSImageScaleProportionallyDown;
@@ -450,8 +448,7 @@ static NSString *pageForSection(Section section) {
     NSNumber *key = @(row.pid);
     NSImage *icon = [_icons objectForKey:key];
     if (!icon) {
-        icon =
-            monochromeMenuIcon([NSRunningApplication runningApplicationWithProcessIdentifier:row.pid].icon);
+        icon = [NSRunningApplication runningApplicationWithProcessIdentifier:row.pid].icon;
         if (!icon)
             icon = [NSImage imageWithSystemSymbolName:@"app" accessibilityDescription:nil];
         if (icon)
@@ -495,7 +492,8 @@ static NSString *pageForSection(Section section) {
         break;
     case Ping:
         lineRow(@"PING", nil, NSMakeRect(left, y + 5, w, 17));
-        dot(left + 1, y + 27, [d.latency hasSuffix:@"ms"] ? primarySeries() : NSColor.tertiaryLabelColor);
+        dot(left + 1, y + 27,
+            [d.latency hasSuffix:@"ms"] ? NSColor.systemGreenColor : NSColor.tertiaryLabelColor);
         text(@"1.1.1.1", NSMakeRect(left + 15, y + 21, w / 2, 18), 12, label, NSTextAlignmentLeft);
         text(d.latency ?: @"—", NSMakeRect(right - 84, y + 21, 84, 18), 12, label, NSTextAlignmentRight);
         break;

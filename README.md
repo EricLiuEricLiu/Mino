@@ -13,7 +13,7 @@ make run
 
 The build produces `build/Stats Menu.app`. Click the readout to open the combined menu. Hover over a card to open its detailed panel. Move sideways into the panel to inspect individual cores, network interfaces, temperature sensors, and history charts. Graphs have a time-range selector. The battery bar opens charge history. The disk activity dots open read/write history. The disk capacity ring opens Finder.
 
-On macOS 26 and later, individual sections use untinted Liquid Glass. The parent panel blends into the desktop with a blur that fades to clear on all four edges. Graph series use distinct shades in light and dark appearances. Earlier macOS versions use the system menu material.
+On macOS 26 and later, individual sections use untinted Liquid Glass. The parent panel blends into the desktop with a blur that fades to clear on all four edges. Graphs and legends share blue, pink, and gold accents in light and dark appearances. Earlier macOS versions use the system menu material.
 
 The footer opens macOS utilities. Control-click the readout to quit. Reopening the app opens its dropdown if macOS places its readout under the hidden-items chevron.
 

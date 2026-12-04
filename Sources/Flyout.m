@@ -26,6 +26,20 @@ static NSString *duration(double s) {
     NSInteger m = s / 60;
     return [NSString stringWithFormat:@"%ldh, %ldm", (long)m / 60, (long)m % 60];
 }
+static NSString *flag(NSString *code) {
+    if (code.length != 2)
+        return @"";
+    UTF32Char chars[2];
+    for (int i = 0; i < 2; i++) {
+        unichar c = [code characterAtIndex:i];
+        if (c < 'A' || c > 'Z')
+            return @"";
+        chars[i] = 0x1f1e6 + c - 'A';
+    }
+    return [[NSString alloc] initWithBytes:chars
+                                    length:sizeof(chars)
+                                  encoding:NSUTF32LittleEndianStringEncoding];
+}
 static void label(NSString *s, NSRect r, CGFloat size, NSColor *color, NSTextAlignment alignment) {
     if (!s)
         return;
@@ -183,6 +197,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
             if (!_disconnect) {
                 _disconnect = [NSButton buttonWithTitle:@"Disconnect" target:self action:@selector(utility:)];
                 _disconnect.bezelStyle = NSBezelStyleRounded;
+                _disconnect.bezelColor = NSColor.systemRedColor;
             }
             if (_disconnect.superview != section)
                 [section addSubview:_disconnect];
@@ -220,9 +235,9 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                                                                                    : @"network"
                              accessibilityDescription:name];
                     else
-                        b.image = monochromeMenuIcon([NSWorkspace.sharedWorkspace
-                            iconForFile:[NSString stringWithFormat:@"/System/Applications/Utilities/%@.app",
-                                                                   name]]);
+                        b.image = [NSWorkspace.sharedWorkspace
+                            iconForFile:[NSString
+                                            stringWithFormat:@"/System/Applications/Utilities/%@.app", name]];
                 }
                 if (b.superview != section)
                     [section addSubview:b];
@@ -352,10 +367,9 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                 NSString *key = [icon stringValue];
                 NSImage *image = [_icons objectForKey:key];
                 if (!image) {
-                    image = monochromeMenuIcon(
-                                [NSRunningApplication runningApplicationWithProcessIdentifier:[icon intValue]]
-                                    .icon)
-                                ?: [NSImage imageWithSystemSymbolName:@"app" accessibilityDescription:nil];
+                    image =
+                        [NSRunningApplication runningApplicationWithProcessIdentifier:[icon intValue]].icon
+                            ?: [NSImage imageWithSystemSymbolName:@"app" accessibilityDescription:nil];
                     if (image)
                         [_icons setObject:image forKey:key];
                 }
@@ -432,8 +446,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
         }
         NSImage *finder = [_icons objectForKey:@"Finder"];
         if (!finder) {
-            finder = monochromeMenuIcon(
-                [NSWorkspace.sharedWorkspace iconForFile:@"/System/Library/CoreServices/Finder.app"]);
+            finder = [NSWorkspace.sharedWorkspace iconForFile:@"/System/Library/CoreServices/Finder.app"];
             if (finder)
                 [_icons setObject:finder forKey:@"Finder"];
         }
@@ -641,7 +654,8 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                 @[ name, time, tunnel ? @"lock.fill" : @"wifi", [@"interface/" stringByAppendingString:bsd] ]
             ]];
     }
-    [self list:@"Public IP Addresses" rows:@[ row(d.network[@"public"], @"") ]].value = d.network[@"country"];
+    [self list:@"Public IP Addresses" rows:@[ row(d.network[@"public"], @"") ]].value =
+        flag(d.network[@"country"]);
     NSMutableArray *addresses = [NSMutableArray array];
     for (NSString *s in d.network[@"addresses"])
         [addresses addObject:row(s, @"")];

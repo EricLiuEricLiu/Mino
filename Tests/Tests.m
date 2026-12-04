@@ -60,7 +60,8 @@ static int checkMemoryRing(NSView *view) {
     for (NSInteger y = 0; y < bitmap.pixelsHigh; y++)
         for (NSInteger x = 0; x < bitmap.pixelsWide; x++) {
             NSColor *pixel = [[bitmap colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
-            if (pixel.alphaComponent > .75 && pixel.redComponent < .30) {
+            if (pixel.alphaComponent > .75 && pixel.blueComponent - pixel.redComponent > .6 &&
+                pixel.blueComponent - pixel.greenComponent > .3) {
                 minX = MIN(minX, x);
                 maxX = MAX(maxX, x);
                 minY = MIN(minY, y);
