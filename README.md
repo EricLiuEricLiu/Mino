@@ -4,7 +4,7 @@ A native macOS menu bar monitor for an M4 Max MacBook Pro. The fixed two-line re
 
 ## Run
 
-With Xcode or its Command Line Tools installed, run these commands in the repository.
+Build with Xcode or Command Line Tools that include the macOS 26 SDK or later. Run these commands in the repository.
 
 ```sh
 make test
@@ -12,6 +12,8 @@ make run
 ```
 
 The build produces `build/Stats Menu.app`. Click the readout to open the combined menu. Hover over a card to open its detailed panel. Move sideways into the panel to inspect individual cores, network interfaces, temperature sensors, and history charts. Graphs have a time-range selector. The battery bar opens charge history. The disk activity dots open read/write history. The disk capacity ring opens Finder.
+
+On macOS 26 and later, each section uses untinted Liquid Glass over a fading backdrop blur. Graph series use distinct shades in light and dark appearances. Earlier macOS versions use the system menu material.
 
 The footer opens macOS utilities. Control-click the readout to quit. Reopening the app opens its dropdown if macOS places its readout under the hidden-items chevron.
 

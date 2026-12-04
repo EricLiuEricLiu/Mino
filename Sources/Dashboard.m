@@ -1,6 +1,7 @@
 #import "Dashboard.h"
 #import "Flyout.h"
 #import "MenuDrawing.h"
+#import "MenuSurface.h"
 
 static const CGFloat dashboardWidth = 301;
 static NSString *fmt(double number, NSString *suffix) {
@@ -15,9 +16,6 @@ static NSString *storage(double bytes) {
         return [NSString stringWithFormat:@"%.1f GB", bytes / 1e9];
     return [NSString stringWithFormat:@"%.0f MB", bytes / 1e6];
 }
-static NSColor *blue(void) { return [NSColor colorWithSRGBRed:0.035 green:0.48 blue:0.985 alpha:1]; }
-static NSColor *pink(void) { return [NSColor colorWithSRGBRed:0.96 green:0.30 blue:0.62 alpha:1]; }
-static NSColor *gold(void) { return [NSColor colorWithSRGBRed:1 green:0.78 blue:0.10 alpha:1]; }
 
 static void text(NSString *str, NSRect rect, CGFloat size, NSColor *color, NSTextAlignment align) {
     if (!str)
@@ -41,18 +39,18 @@ static void lineRow(NSString *left, NSString *right, NSRect row) {
         ceil([left sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:12]}].width);
     NSRect title, value;
     NSDivideRect(row, &title, &value, leftWidth + 4, NSMinXEdge);
-    text(left, title, 12, blue(), NSTextAlignmentLeft);
+    text(left, title, 12, primarySeries(), NSTextAlignmentLeft);
     text(right, value, 12, NSColor.labelColor, NSTextAlignmentRight);
 }
 static void bar(NSRect rect, double fraction) {
     NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect, 0.5, 0.5)
                                                             xRadius:2
                                                             yRadius:2];
-    [NSColor.separatorColor setStroke];
-    [outline stroke];
+    [[NSColor.labelColor colorWithAlphaComponent:.14] setFill];
+    [outline fill];
     rect.size.width *= fmin(1, fmax(0, fraction));
     if (rect.size.width > 0) {
-        [blue() setFill];
+        [primarySeries() setFill];
         [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:2 yRadius:2] fill];
     }
 }
@@ -73,10 +71,10 @@ static void gauge(CGFloat x, CGFloat y, CGFloat diameter, NSString *value, NSStr
     CGFloat r = (diameter - stroke) / 2;
     arc(cg, x, y, r, 0, 1, [NSColor.labelColor colorWithAlphaComponent:0.15]);
     double end = fmin(1, fmax(0, fraction));
-    arc(cg, x, y, r, 0, end, blue());
+    arc(cg, x, y, r, 0, end, primarySeries());
     double next = fmin(1, end + fmax(0, second));
-    arc(cg, x, y, r, end, next, pink());
-    arc(cg, x, y, r, next, fmin(1, next + fmax(0, third)), gold());
+    arc(cg, x, y, r, end, next, secondarySeries());
+    arc(cg, x, y, r, next, fmin(1, next + fmax(0, third)), tertiarySeries());
     CGFloat labelSize = diameter > 75 ? 10.5 : 9.5;
     CGFloat top = y - (label ? (valueSize + labelSize + 4) / 2 : valueSize * .63);
     if ([value hasSuffix:@"%"] && valueSize >= 14) {
@@ -113,19 +111,19 @@ static void drawHistory(NSData *data, Section section, NSSize size) {
         SystemSample s = samples[i];
         CGFloat x = w - 3 * (count - i);
         if (section == Network) {
-            [pink() setFill];
+            [secondarySeries() setFill];
             CGFloat up = fmax(0, s.upload) / peak * h / 2;
             NSRectFill(NSMakeRect(x, h / 2 - up, 2, up));
-            [blue() setFill];
+            [primarySeries() setFill];
             NSRectFill(NSMakeRect(x, h / 2, 2, fmax(0, s.download) / peak * h / 2));
         } else {
             double a = section == CPU ? s.user : section == GPU ? s.gpu : s.memory;
             CGFloat firstHeight = fmax(0, a) * h / 100;
-            [blue() setFill];
+            [primarySeries() setFill];
             NSRectFill(NSMakeRect(x, h - firstHeight, 2, firstHeight));
             if (section == CPU) {
                 CGFloat secondHeight = fmax(0, s.kernel) * h / 100;
-                [pink() setFill];
+                [secondarySeries() setFill];
                 NSRectFill(NSMakeRect(x, h - firstHeight - secondHeight, 2, secondHeight));
             }
         }
@@ -148,7 +146,7 @@ static NSString *pageForSection(Section section) {
 }
 @end
 
-@interface DashboardCanvas : NSView
+@interface DashboardCanvas : MenuCanvas
 @property(copy) void (^sectionChanged)(Section);
 @property(strong) History *archive;
 - (void)hideSection;
@@ -171,9 +169,6 @@ static NSString *pageForSection(Section section) {
     NSTrackingArea *_tracking;
     NSInteger _hovered;
 }
-- (BOOL)isFlipped {
-    return YES;
-}
 - (instancetype)initWithFrame:(NSRect)rect {
     if ((self = [super initWithFrame:rect])) {
         _hovered = NoSection;
@@ -189,7 +184,9 @@ static NSString *pageForSection(Section section) {
             NSImage *icon = ownMenu ? [NSImage imageWithSystemSymbolName:@"chart.bar.xaxis"
                                                 accessibilityDescription:name]
                                     : [NSWorkspace.sharedWorkspace iconForFile:url.path];
-            NSButton *button = [NSButton buttonWithImage:icon target:self action:@selector(launch:)];
+            NSButton *button = [NSButton buttonWithImage:monochromeMenuIcon(icon)
+                                                  target:self
+                                                  action:@selector(launch:)];
             button.bordered = NO;
             button.imagePosition = NSImageOnly;
             button.imageScaling = NSImageScaleProportionallyDown;
@@ -197,7 +194,6 @@ static NSString *pageForSection(Section section) {
             button.accessibilityLabel = name;
             button.identifier = name;
             [_launchers addObject:button];
-            [self addSubview:button];
         }
         _icons = [NSCache new];
         _icons.countLimit = 32;
@@ -279,8 +275,12 @@ static NSString *pageForSection(Section section) {
     [self removeAllToolTips];
     NSMutableArray *accessibility = [NSMutableArray array];
     CGFloat y = 8;
+    NSView *footer = nil;
     for (Section s = Network; s <= Launchers; s++) {
         NSRect rect = NSMakeRect(8, y, dashboardWidth - 16, heights[s]);
+        NSView *section = [self contentForSection:s frame:rect];
+        if (s == Launchers)
+            footer = section;
         [_rects addObject:[NSValue valueWithRect:rect]];
         if (!heights[s])
             continue;
@@ -309,14 +309,15 @@ static NSString *pageForSection(Section section) {
         [accessibility addObject:element];
         y += heights[s] + 7;
     }
-    NSRect footer = _rects[Launchers].rectValue;
+    [self finishSections:_rects.count];
     for (NSUInteger i = 0; i < _launchers.count; i++) {
-        _launchers[i].frame = NSMakeRect(15 + i * 61, footer.origin.y + 5, 26, 24);
+        if (_launchers[i].superview != footer)
+            [footer addSubview:_launchers[i]];
+        _launchers[i].frame = NSMakeRect(7 + i * 61, 5, 26, 24);
     }
     [accessibility addObjectsFromArray:_launchers];
     self.accessibilityChildren = accessibility;
     [self setFrameSize:NSMakeSize(dashboardWidth, y)];
-    self.needsDisplay = YES;
     if (_flyout.panel.visible)
         [self showSection:_hovered];
 }
@@ -449,7 +450,8 @@ static NSString *pageForSection(Section section) {
     NSNumber *key = @(row.pid);
     NSImage *icon = [_icons objectForKey:key];
     if (!icon) {
-        icon = [NSRunningApplication runningApplicationWithProcessIdentifier:row.pid].icon;
+        icon =
+            monochromeMenuIcon([NSRunningApplication runningApplicationWithProcessIdentifier:row.pid].icon);
         if (!icon)
             icon = [NSImage imageWithSystemSymbolName:@"app" accessibilityDescription:nil];
         if (icon)
@@ -485,7 +487,7 @@ static NSString *pageForSection(Section section) {
                      [legend sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:12]}].width -
                      13) /
                         2;
-            dot(start, y + 29, i ? blue() : pink());
+            dot(start, y + 29, i ? primarySeries() : secondarySeries());
             text(legend, NSMakeRect(start + 12, y + 25, 85, 18), 12, NSColor.secondaryLabelColor,
                  NSTextAlignmentLeft);
         }
@@ -493,8 +495,7 @@ static NSString *pageForSection(Section section) {
         break;
     case Ping:
         lineRow(@"PING", nil, NSMakeRect(left, y + 5, w, 17));
-        dot(left + 1, y + 27,
-            [d.latency hasSuffix:@"ms"] ? NSColor.systemGreenColor : NSColor.tertiaryLabelColor);
+        dot(left + 1, y + 27, [d.latency hasSuffix:@"ms"] ? primarySeries() : NSColor.tertiaryLabelColor);
         text(@"1.1.1.1", NSMakeRect(left + 15, y + 21, w / 2, 18), 12, label, NSTextAlignmentLeft);
         text(d.latency ?: @"—", NSMakeRect(right - 84, y + 21, 84, 18), 12, label, NSTextAlignmentRight);
         break;
@@ -507,7 +508,7 @@ static NSString *pageForSection(Section section) {
         [self graph:NO inRect:NSMakeRect(left, y + 24, w, 72)];
         for (int i = 0; i < 2; i++) {
             CGFloat gap = 8, column = (w - gap) / 2, x = left + i * (column + gap);
-            dot(x, y + 105, i ? pink() : blue());
+            dot(x, y + 105, i ? secondarySeries() : primarySeries());
             text(i ? @"System" : @"User", NSMakeRect(x + 12, y + 100, column - 52, 17), 12, label,
                  NSTextAlignmentLeft);
             text(fmt(i ? _sample.kernel : _sample.user, @"%"), NSMakeRect(x + column - 40, y + 100, 40, 17),
@@ -558,8 +559,8 @@ static NSString *pageForSection(Section section) {
              NSColor.secondaryLabelColor, NSTextAlignmentLeft);
         text(d.capacity ? [NSString stringWithFormat:@"%@ available", storage(d.available)] : @"—",
              NSMakeRect(left + 32, y + 21, w - 52, 16), 12, label, NSTextAlignmentLeft);
-        dot(right - 8, y + 9, [pink() colorWithAlphaComponent:d.reading ? 1 : .2]);
-        dot(right - 8, y + 26, [blue() colorWithAlphaComponent:d.writing ? 1 : .2]);
+        dot(right - 8, y + 9, [secondarySeries() colorWithAlphaComponent:d.reading ? 1 : .2]);
+        dot(right - 8, y + 26, [primarySeries() colorWithAlphaComponent:d.writing ? 1 : .2]);
         break;
     }
     case Sensors: {
@@ -607,24 +608,10 @@ static NSString *pageForSection(Section section) {
         break;
     }
 }
-- (void)drawRect:(NSRect)dirty {
-    BOOL dark = [[self.effectiveAppearance
-        bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]]
-        isEqual:NSAppearanceNameDarkAqua];
-    [[NSColor colorWithWhite:dark ? 0.15 : 0.96 alpha:1] setFill];
-    NSRectFill(dirty);
-    for (NSUInteger i = 0; i < _rects.count; i++) {
-        NSRect r = _rects[i].rectValue;
-        if (!NSIntersectsRect(dirty, r))
-            continue;
-        NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, .5, .5)
-                                                             xRadius:8
-                                                             yRadius:8];
-        [[NSColor.labelColor colorWithAlphaComponent:0.08] setStroke];
-        [card stroke];
-        [self drawSection:(Section)i inRect:r];
-    }
+- (void)drawSectionAtIndex:(NSUInteger)index inFrame:(NSRect)frame {
+    [self drawSection:(Section)index inRect:frame];
 }
+
 @end
 
 @implementation Dashboard {
@@ -637,11 +624,7 @@ static NSString *pageForSection(Section section) {
 }
 - (void)loadView {
     _canvas = [[DashboardCanvas alloc] initWithFrame:NSMakeRect(0, 0, dashboardWidth, 500)];
-    _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, dashboardWidth, 500)];
-    _scroll.hasVerticalScroller = YES;
-    _scroll.scrollerStyle = NSScrollerStyleOverlay;
-    _scroll.autohidesScrollers = YES;
-    _scroll.drawsBackground = NO;
+    _scroll = [[MenuScrollView alloc] initWithFrame:NSMakeRect(0, 0, dashboardWidth, 500)];
     _scroll.documentView = _canvas;
     self.view = _scroll;
 }

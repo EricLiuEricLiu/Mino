@@ -197,9 +197,6 @@ static BOOL needsSectionSample(Section s) {
     _panel.hidesOnDeactivate = NO;
     _panel.delegate = self;
     _panel.contentViewController = _dashboard;
-    _dashboard.view.wantsLayer = YES;
-    _dashboard.view.layer.cornerRadius = 10;
-    _dashboard.view.layer.masksToBounds = YES;
     [_dashboard sizeForScreen:_item.button.window.screen ?: NSScreen.mainScreen];
     [self updateDashboard];
     [_panel makeKeyAndOrderFront:nil];

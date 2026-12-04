@@ -1,5 +1,9 @@
 #import <AppKit/AppKit.h>
 
+static inline NSColor *primarySeries(void) { return NSColor.labelColor; }
+static inline NSColor *secondarySeries(void) { return [NSColor.labelColor colorWithAlphaComponent:.60]; }
+static inline NSColor *tertiarySeries(void) { return [NSColor.labelColor colorWithAlphaComponent:.34]; }
+
 static inline void drawMenuIcon(NSImage *image, NSRect slot) {
     NSSize size = image.size;
     if (size.width <= 0 || size.height <= 0)

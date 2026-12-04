@@ -33,17 +33,33 @@ static int checkHistory(void) {
     return 0;
 }
 
-// Render just the first Memory gauge. A full blue ring exposes its two diameters at any backing scale.
+static NSView *firstSubviewOfClass(NSView *view, Class type) {
+    if ([view isKindOfClass:type])
+        return view;
+    for (NSView *child in view.subviews) {
+        NSView *found = firstSubviewOfClass(child, type);
+        if (found)
+            return found;
+    }
+    return nil;
+}
+
+// Isolate the first Memory ring from the desktop material when measuring its two diameters.
 static int checkMemoryRing(NSView *view) {
     NSRect area = NSMakeRect(12, 12, NSWidth(view.bounds) / 2 - 12, 104);
+    if (@available(macOS 26, *)) {
+        NSGlassEffectView *glass = (NSGlassEffectView *)firstSubviewOfClass(view, NSGlassEffectView.class);
+        CHECK(glass.contentView != nil);
+        area = [glass.contentView convertRect:area fromView:view];
+        view = glass.contentView;
+    }
     NSBitmapImageRep *bitmap = [view bitmapImageRepForCachingDisplayInRect:area];
     [view cacheDisplayInRect:area toBitmapImageRep:bitmap];
     NSInteger minX = bitmap.pixelsWide, minY = bitmap.pixelsHigh, maxX = -1, maxY = -1;
     for (NSInteger y = 0; y < bitmap.pixelsHigh; y++)
         for (NSInteger x = 0; x < bitmap.pixelsWide; x++) {
             NSColor *pixel = [[bitmap colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
-            if (pixel.blueComponent - pixel.redComponent > .6 &&
-                pixel.blueComponent - pixel.greenComponent > .3) {
+            if (pixel.alphaComponent > .75 && pixel.redComponent < .30) {
                 minX = MIN(minX, x);
                 maxX = MAX(maxX, x);
                 minY = MIN(minY, y);
@@ -97,6 +113,9 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         CHECK([controls[section] accessibilityPerformPress]);
         NSWindow *flyout = parent.childWindows.firstObject;
         CHECK(flyout.visible && parent.childWindows.count == 1);
+        [flyout.contentView layoutSubtreeIfNeeded];
+        NSView *backdrop = firstSubviewOfClass(flyout.contentView, NSVisualEffectView.class);
+        CHECK(backdrop && NSEqualRects(backdrop.frame, flyout.contentView.bounds));
         NSView *detail = [(NSScrollView *)flyout.contentView documentView];
         CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) >= 170);
         if (section == Memory)
@@ -117,10 +136,10 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
             NSWindow *chart = flyout.childWindows.firstObject;
             CHECK(chart.visible);
             NSView *graph = [(NSScrollView *)chart.contentView documentView];
-            NSPopUpButton *selector = nil;
-            for (NSView *view in graph.subviews)
-                if ([view isKindOfClass:NSPopUpButton.class])
-                    selector = (NSPopUpButton *)view;
+            NSPopUpButton *selector = (NSPopUpButton *)firstSubviewOfClass(graph, NSPopUpButton.class);
+            CHECK([graph hitTest:[selector convertPoint:NSMakePoint(NSMidX(selector.bounds),
+                                                                    NSMidY(selector.bounds))
+                                                 toView:graph.superview]] == selector);
             CHECK(selector.numberOfItems == (NSInteger)History.rangeNames.count);
             [selector selectItemAtIndex:3];
             CHECK([selector sendAction:selector.action to:selector.target]);
@@ -135,6 +154,7 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
         SystemSample sample = {.upload = 11000, .download = 32000, .cpu = 17, .gpu = 37, .memory = 33};
         BatterySample battery = {.percent = 39, .minutes = 121};
         Readout *readout = [[Readout alloc] initWithSystem:sample battery:battery];

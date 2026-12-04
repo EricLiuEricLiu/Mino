@@ -1,10 +1,8 @@
 #import "Flyout.h"
 #import "MenuDrawing.h"
+#import "MenuSurface.h"
 #import <SystemConfiguration/SystemConfiguration.h>
 
-static NSColor *blue(void) { return [NSColor colorWithSRGBRed:.035 green:.48 blue:.985 alpha:1]; }
-static NSColor *pink(void) { return [NSColor colorWithSRGBRed:.96 green:.30 blue:.62 alpha:1]; }
-static NSColor *yellow(void) { return [NSColor colorWithSRGBRed:1 green:.77 blue:.08 alpha:1]; }
 static NSString *units(double value, NSString *unit, int digits) {
     return isfinite(value) ? [NSString stringWithFormat:@"%.*f%@", digits, value, unit] : @"—";
 }
@@ -27,20 +25,6 @@ static NSString *duration(double s) {
         return @"—";
     NSInteger m = s / 60;
     return [NSString stringWithFormat:@"%ldh, %ldm", (long)m / 60, (long)m % 60];
-}
-static NSString *flag(NSString *code) {
-    if (code.length != 2)
-        return @"";
-    UTF32Char chars[2];
-    for (int i = 0; i < 2; i++) {
-        unichar c = [code characterAtIndex:i];
-        if (c < 'A' || c > 'Z')
-            return @"";
-        chars[i] = 0x1f1e6 + c - 'A';
-    }
-    return [[NSString alloc] initWithBytes:chars
-                                    length:sizeof(chars)
-                                  encoding:NSUTF32LittleEndianStringEncoding];
 }
 static void label(NSString *s, NSRect r, CGFloat size, NSColor *color, NSTextAlignment alignment) {
     if (!s)
@@ -95,7 +79,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
 - (void)activate:(NSString *)target sender:(NSView *)view;
 @end
 
-@interface FlyoutCanvas : NSView
+@interface FlyoutCanvas : MenuCanvas
 @property(weak) Flyout *owner;
 @property(strong) Details *details;
 @property(strong) History *history;
@@ -111,9 +95,6 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     NSString *_hoverTarget;
     NSMutableArray<NSButton *> *_buttons;
     NSButton *_disconnect;
-}
-- (BOOL)isFlipped {
-    return YES;
 }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
@@ -185,7 +166,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
 }
 - (void)selectedRange:(NSPopUpButton *)sender {
     self.rangeIndex = sender.indexOfSelectedItem;
-    self.needsDisplay = YES;
+    sender.superview.needsDisplay = YES;
 }
 - (void)utility:(NSButton *)sender {
     [self.owner activate:sender.identifier sender:sender];
@@ -195,17 +176,19 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     BOOL chart = NO, footer = NO;
     _disconnect.hidden = YES;
     NSMutableArray *elements = [NSMutableArray array];
+    NSUInteger index = 0;
     for (Card *c in _cards) {
+        NSView *section = [self contentForSection:index++ frame:NSMakeRect(8, y, w - 16, c.height)];
         if (c.kind == Disconnect) {
             if (!_disconnect) {
                 _disconnect = [NSButton buttonWithTitle:@"Disconnect" target:self action:@selector(utility:)];
                 _disconnect.bezelStyle = NSBezelStyleRounded;
-                _disconnect.bezelColor = NSColor.systemRedColor;
-                [self addSubview:_disconnect];
             }
+            if (_disconnect.superview != section)
+                [section addSubview:_disconnect];
             _disconnect.hidden = NO;
             _disconnect.identifier = c.target;
-            _disconnect.frame = NSMakeRect(8, y, w - 16, 26);
+            _disconnect.frame = NSMakeRect(0, 0, w - 16, 26);
             [elements addObject:_disconnect];
         } else if (c.kind == Utilities) {
             footer = YES;
@@ -226,7 +209,6 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                     b.imageScaling = NSImageScaleProportionallyDown;
                     b.imagePosition = NSImageOnly;
                     [_buttons addObject:b];
-                    [self addSubview:b];
                 }
                 if (![b.identifier isEqual:name]) {
                     b.identifier = name;
@@ -238,11 +220,13 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                                                                                    : @"network"
                              accessibilityDescription:name];
                     else
-                        b.image = [NSWorkspace.sharedWorkspace
-                            iconForFile:[NSString
-                                            stringWithFormat:@"/System/Applications/Utilities/%@.app", name]];
+                        b.image = monochromeMenuIcon([NSWorkspace.sharedWorkspace
+                            iconForFile:[NSString stringWithFormat:@"/System/Applications/Utilities/%@.app",
+                                                                   name]]);
                 }
-                b.frame = NSMakeRect(16 + i * (w - 56) / 4, y + 5, 24, 24);
+                if (b.superview != section)
+                    [section addSubview:b];
+                b.frame = NSMakeRect(8 + i * (w - 56) / 4, 5, 24, 24);
                 b.hidden = NO;
                 [elements addObject:b];
             }
@@ -256,10 +240,11 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                 [_range addItemsWithTitles:History.rangeNames];
                 _range.target = self;
                 _range.action = @selector(selectedRange:);
-                [self addSubview:_range];
             }
+            if (_range.superview != section)
+                [section addSubview:_range];
             _range.hidden = NO;
-            _range.frame = NSMakeRect(w - 102, y + 3, 88, 22);
+            _range.frame = NSMakeRect(w - 110, 3, 88, 22);
             [_range selectItemAtIndex:_rangeIndex];
             [elements addObject:_range];
         }
@@ -275,6 +260,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
         [elements addObject:el];
         y += c.height + 7;
     }
+    [self finishSections:index];
     if (!chart)
         _range.hidden = YES;
     if (!footer)
@@ -282,7 +268,6 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
             b.hidden = YES;
     self.accessibilityChildren = elements;
     [self setFrameSize:NSMakeSize(w, y + 1)];
-    self.needsDisplay = YES;
 }
 - (void)drawChart:(Card *)c y:(CGFloat)y width:(CGFloat)w {
     NSString *key = c.title;
@@ -305,16 +290,16 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
         CGFloat x = 16 + i * step, a = points[i].first / peak * height / (mirrored ? 2 : 1),
                 b = points[i].second / peak * height / (mirrored ? 2 : 1);
         CGFloat base = top + height / (mirrored ? 2 : 1);
-        [(mirrored ? pink() : blue()) setFill];
+        [(mirrored ? secondarySeries() : primarySeries()) setFill];
         NSRectFill(NSMakeRect(x, base - a, MAX(1, step - .5), a));
-        [(mirrored ? blue() : pink()) setFill];
+        [(mirrored ? primarySeries() : secondarySeries()) setFill];
         NSRectFill(NSMakeRect(x, mirrored ? base : base - a - b, MAX(1, step - .5), b));
     }
     if (mirrored) {
         BOOL disk = [key isEqual:@"Disk Activity"];
         CGFloat yy = y + c.height - 20;
-        circle(20, yy + 7, 4, pink());
-        circle(w / 2 + 9, yy + 7, 4, blue());
+        circle(20, yy + 7, 4, secondarySeries());
+        circle(w / 2 + 9, yy + 7, 4, primarySeries());
         NSString *one = disk ? @"Read" : @"Upload", *two = disk ? @"Write" : @"Download";
         label(one, NSMakeRect(29, yy, w / 2 - 40, 16), 11, NSColor.labelColor, NSTextAlignmentLeft);
         label(two, NSMakeRect(w / 2 + 18, yy, w / 2 - 42, 16), 11, NSColor.labelColor, NSTextAlignmentLeft);
@@ -326,147 +311,135 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
         }
     }
 }
-- (void)drawRect:(NSRect)dirty {
-    BOOL dark = [[self.effectiveAppearance
-        bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]]
-        isEqual:NSAppearanceNameDarkAqua];
-    [[NSColor colorWithWhite:dark ? .15 : .96 alpha:1] setFill];
-    NSRectFill(dirty);
-    CGFloat y = 8, w = NSWidth(self.bounds);
-    for (Card *c in _cards) {
-        NSRect rect = NSMakeRect(8, y, w - 16, c.height);
-        if (NSIntersectsRect(rect, dirty)) {
-            NSBezierPath *border = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect, .5, .5)
-                                                                   xRadius:8
-                                                                   yRadius:8];
-            [[NSColor.labelColor colorWithAlphaComponent:.09] setStroke];
-            [border stroke];
-            if (c.title) {
-                label(c.title.uppercaseString, NSMakeRect(16, y + 5, w - 36, 17), 12, blue(),
-                      NSTextAlignmentLeft);
-                label(c.value, NSMakeRect(w / 2, y + 5, w / 2 - 16, 17), 12, NSColor.labelColor,
-                      NSTextAlignmentRight);
-            }
-            if (c.kind == Primary) {
-                if (self.owner.drawPrimary)
-                    self.owner.drawPrimary(c.section, rect);
-                if (c.section == Network && c.rows.count) {
-                    NSArray *peaks = c.rows[0];
-                    label(peaks[0], NSMakeRect(16, y + c.height - 20, w / 2 - 17, 16), 11, NSColor.labelColor,
-                          NSTextAlignmentLeft);
-                    label(peaks[1], NSMakeRect(w / 2, y + c.height - 20, w / 2 - 16, 16), 11,
-                          NSColor.labelColor, NSTextAlignmentRight);
-                }
-            } else if (c.kind == UptimeCard) {
-                CGFloat yy = y + 5;
-                for (NSArray *r in c.rows) {
-                    label([r[0] uppercaseString], NSMakeRect(16, yy, w - 32, 16), 12, blue(),
-                          NSTextAlignmentLeft);
-                    label(r[1], NSMakeRect(16, yy + 16, w - 32, 18), 12, NSColor.labelColor,
-                          NSTextAlignmentLeft);
-                    yy += 39;
-                }
-            } else if (c.kind == List) {
-                CGFloat yy = y + 5 + (c.title ? ([_page isEqual:@"Battery"] ? 16 : 18) : 0);
-                for (NSArray *a in c.rows) {
-                    CGFloat x = 16;
-                    id icon = a.count > 2 ? a[2] : nil;
-                    if ([icon isKindOfClass:NSColor.class]) {
-                        circle(20, yy + 7, 4, icon);
-                        x = 29;
-                    } else if ([icon isKindOfClass:NSNumber.class]) {
-                        NSString *key = [icon stringValue];
-                        NSImage *image = [_icons objectForKey:key];
-                        if (!image) {
-                            image =
-                                [NSRunningApplication runningApplicationWithProcessIdentifier:[icon intValue]]
-                                        .icon
-                                    ?: [NSImage imageWithSystemSymbolName:@"app"
-                                                 accessibilityDescription:nil];
-                            if (image)
-                                [_icons setObject:image forKey:key];
-                        }
-                        drawMenuIcon(image, NSMakeRect(16, yy, 15, 15));
-                        x = 35;
-                    } else if ([icon isKindOfClass:NSString.class]) {
-                        NSImage *image = [NSImage imageWithSystemSymbolName:icon
-                                                   accessibilityDescription:nil];
-                        drawMenuIcon(image, NSMakeRect(16, yy, 14, 14));
-                        x = 35;
-                    }
-                    NSString *value = a[1];
-                    BOOL tempArc = [c.title isEqual:@"Temperature"];
-                    CGFloat right = w - 16 - (tempArc ? 16 : 0);
-                    if (tempArc) {
-                        ring(w - 21, yy + 7, 5.5, 1.5, 0, 1, NSColor.quaternaryLabelColor);
-                        if (![value isEqual:@"—"])
-                            ring(w - 21, yy + 7, 5.5, 1.5, 0, value.doubleValue / 100, blue());
-                    }
-                    CGFloat vw =
-                        value.length
-                            ? MIN(w * .61, ceil([value sizeWithAttributes:@{
-                                                    NSFontAttributeName : [NSFont systemFontOfSize:12]
-                                                }]
-                                                    .width) +
-                                               2)
-                            : 0;
-                    label(a[0], NSMakeRect(x, yy - 1, right - x - 2 - vw, 17), 12, NSColor.labelColor,
-                          NSTextAlignmentLeft);
-                    label(value, NSMakeRect(right - vw, yy - 1, vw, 17), 12, NSColor.labelColor,
-                          NSTextAlignmentRight);
-                    yy += ([_page isEqual:@"Battery"] || [_page isEqual:@"Disk"]) ? 16 : 17;
-                }
-            } else if (c.kind == Cores) {
-                NSArray *values = _details.cores;
-                NSUInteger cols = (values.count + 1) / 2;
-                double averages[2] = {0};
-                NSInteger counts[2] = {0};
-                for (NSUInteger i = 0; i < values.count; i++) {
-                    NSUInteger group = i < (NSUInteger)_details.efficiencyCoreCount ? 0 : 1;
-                    double v = [values[i] doubleValue];
-                    averages[group] += v;
-                    counts[group]++;
-                    CGFloat x = 12 + (i % cols + .5) * (w - 24) / cols, cy = y + 18 + 34 * (i / cols);
-                    ring(x, cy, MIN(12, (w - 28) / cols / 2 - 1), 2.5, 0, 1, NSColor.quaternaryLabelColor);
-                    ring(x, cy, MIN(12, (w - 28) / cols / 2 - 1), 2.5, 0, v, group ? blue() : pink());
-                }
-                for (int g = 0; g < 2; g++) {
-                    CGFloat yy = y + 70 + 17 * g;
-                    circle(20, yy + 7, 4, g ? blue() : pink());
-                    label(g ? @"Performance Cores" : @"Efficiency Cores", NSMakeRect(29, yy - 1, 180, 17), 12,
-                          NSColor.labelColor, NSTextAlignmentLeft);
-                    label(units(counts[g] ? 100 * averages[g] / counts[g] : NAN, @"%", 0),
-                          NSMakeRect(w - 75, yy - 1, 59, 17), 12, NSColor.labelColor, NSTextAlignmentRight);
-                }
-            } else if (c.kind == Storage) {
-                double cap = _details.capacity, available = MIN(cap, _details.available),
-                       free = MIN(available, _details.rawFree), purge = available - free,
-                       used = cap - available;
-                CGFloat x = w / 2, cy = y + 100, r = 82;
-                ring(x, cy, r, 9, 0, 1, NSColor.quaternaryLabelColor);
-                if (cap) {
-                    ring(x, cy, r, 9, 0, used / cap, blue());
-                    ring(x, cy, r, 9, used / cap, (used + purge) / cap, pink());
-                }
-                NSArray *names = @[ @"Used", @"Purgeable", @"Free" ],
-                        *colors = @[ blue(), pink(), NSColor.tertiaryLabelColor ];
-                double sizes[] = {used, purge, free};
-                for (int i = 0; i < 3; i++) {
-                    CGFloat yy = cy - 56 + i * 39;
-                    circle(x - 25, yy + 7, 3.6, colors[i]);
-                    label(names[i], NSMakeRect(x - 17, yy - 1, 75, 16), 12, NSColor.labelColor,
-                          NSTextAlignmentLeft);
-                    label(cap ? bytes(sizes[i]) : @"—", NSMakeRect(x - 50, yy + 14, 100, 17), 12,
-                          NSColor.labelColor, NSTextAlignmentCenter);
-                }
-                NSImage *finder =
-                    [NSWorkspace.sharedWorkspace iconForFile:@"/System/Library/CoreServices/Finder.app"];
-                drawMenuIcon(finder, NSMakeRect(16, y + 6, 16, 16));
-            } else if (c.kind == Chart)
-                [self drawChart:c y:y width:w];
-        }
-        y += c.height + 7;
+- (void)drawSectionAtIndex:(NSUInteger)index inFrame:(NSRect)rect {
+    if (index >= _cards.count)
+        return;
+    Card *c = _cards[index];
+    CGFloat y = NSMinY(rect), w = NSWidth(self.bounds);
+    if (c.title) {
+        label(c.title.uppercaseString, NSMakeRect(16, y + 5, w - 36, 17), 12, primarySeries(),
+              NSTextAlignmentLeft);
+        label(c.value, NSMakeRect(w / 2, y + 5, w / 2 - 16, 17), 12, NSColor.labelColor,
+              NSTextAlignmentRight);
     }
+    if (c.kind == Primary) {
+        if (self.owner.drawPrimary)
+            self.owner.drawPrimary(c.section, rect);
+        if (c.section == Network && c.rows.count) {
+            NSArray *peaks = c.rows[0];
+            label(peaks[0], NSMakeRect(16, y + c.height - 20, w / 2 - 17, 16), 11, NSColor.labelColor,
+                  NSTextAlignmentLeft);
+            label(peaks[1], NSMakeRect(w / 2, y + c.height - 20, w / 2 - 16, 16), 11, NSColor.labelColor,
+                  NSTextAlignmentRight);
+        }
+    } else if (c.kind == UptimeCard) {
+        CGFloat yy = y + 5;
+        for (NSArray *r in c.rows) {
+            label([r[0] uppercaseString], NSMakeRect(16, yy, w - 32, 16), 12, primarySeries(),
+                  NSTextAlignmentLeft);
+            label(r[1], NSMakeRect(16, yy + 16, w - 32, 18), 12, NSColor.labelColor, NSTextAlignmentLeft);
+            yy += 39;
+        }
+    } else if (c.kind == List) {
+        CGFloat yy = y + 5 + (c.title ? ([_page isEqual:@"Battery"] ? 16 : 18) : 0);
+        for (NSArray *a in c.rows) {
+            CGFloat x = 16;
+            id icon = a.count > 2 ? a[2] : nil;
+            if ([icon isKindOfClass:NSColor.class]) {
+                circle(20, yy + 7, 4, icon);
+                x = 29;
+            } else if ([icon isKindOfClass:NSNumber.class]) {
+                NSString *key = [icon stringValue];
+                NSImage *image = [_icons objectForKey:key];
+                if (!image) {
+                    image = monochromeMenuIcon(
+                                [NSRunningApplication runningApplicationWithProcessIdentifier:[icon intValue]]
+                                    .icon)
+                                ?: [NSImage imageWithSystemSymbolName:@"app" accessibilityDescription:nil];
+                    if (image)
+                        [_icons setObject:image forKey:key];
+                }
+                drawMenuIcon(image, NSMakeRect(16, yy, 15, 15));
+                x = 35;
+            } else if ([icon isKindOfClass:NSString.class]) {
+                NSImage *image = [NSImage imageWithSystemSymbolName:icon accessibilityDescription:nil];
+                drawMenuIcon(image, NSMakeRect(16, yy, 14, 14));
+                x = 35;
+            }
+            NSString *value = a[1];
+            BOOL tempArc = [c.title isEqual:@"Temperature"];
+            CGFloat right = w - 16 - (tempArc ? 16 : 0);
+            if (tempArc) {
+                ring(w - 21, yy + 7, 5.5, 1.5, 0, 1, NSColor.quaternaryLabelColor);
+                if (![value isEqual:@"—"])
+                    ring(w - 21, yy + 7, 5.5, 1.5, 0, value.doubleValue / 100, primarySeries());
+            }
+            CGFloat vw =
+                value.length
+                    ? MIN(w * .61,
+                          ceil(
+                              [value sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:12]}]
+                                  .width) +
+                              2)
+                    : 0;
+            label(a[0], NSMakeRect(x, yy - 1, right - x - 2 - vw, 17), 12, NSColor.labelColor,
+                  NSTextAlignmentLeft);
+            label(value, NSMakeRect(right - vw, yy - 1, vw, 17), 12, NSColor.labelColor,
+                  NSTextAlignmentRight);
+            yy += ([_page isEqual:@"Battery"] || [_page isEqual:@"Disk"]) ? 16 : 17;
+        }
+    } else if (c.kind == Cores) {
+        NSArray *values = _details.cores;
+        NSUInteger cols = (values.count + 1) / 2;
+        double averages[2] = {0};
+        NSInteger counts[2] = {0};
+        for (NSUInteger i = 0; i < values.count; i++) {
+            NSUInteger group = i < (NSUInteger)_details.efficiencyCoreCount ? 0 : 1;
+            double v = [values[i] doubleValue];
+            averages[group] += v;
+            counts[group]++;
+            CGFloat x = 12 + (i % cols + .5) * (w - 24) / cols, cy = y + 18 + 34 * (i / cols);
+            ring(x, cy, MIN(12, (w - 28) / cols / 2 - 1), 2.5, 0, 1, NSColor.quaternaryLabelColor);
+            ring(x, cy, MIN(12, (w - 28) / cols / 2 - 1), 2.5, 0, v,
+                 group ? primarySeries() : secondarySeries());
+        }
+        for (int g = 0; g < 2; g++) {
+            CGFloat yy = y + 70 + 17 * g;
+            circle(20, yy + 7, 4, g ? primarySeries() : secondarySeries());
+            label(g ? @"Performance Cores" : @"Efficiency Cores", NSMakeRect(29, yy - 1, 180, 17), 12,
+                  NSColor.labelColor, NSTextAlignmentLeft);
+            label(units(counts[g] ? 100 * averages[g] / counts[g] : NAN, @"%", 0),
+                  NSMakeRect(w - 75, yy - 1, 59, 17), 12, NSColor.labelColor, NSTextAlignmentRight);
+        }
+    } else if (c.kind == Storage) {
+        double cap = _details.capacity, available = MIN(cap, _details.available),
+               free = MIN(available, _details.rawFree), purge = available - free, used = cap - available;
+        CGFloat x = w / 2, cy = y + 100, r = 82;
+        ring(x, cy, r, 9, 0, 1, NSColor.quaternaryLabelColor);
+        if (cap) {
+            ring(x, cy, r, 9, 0, used / cap, primarySeries());
+            ring(x, cy, r, 9, used / cap, (used + purge) / cap, secondarySeries());
+        }
+        NSArray *names = @[ @"Used", @"Purgeable", @"Free" ],
+                *colors = @[ primarySeries(), secondarySeries(), NSColor.tertiaryLabelColor ];
+        double sizes[] = {used, purge, free};
+        for (int i = 0; i < 3; i++) {
+            CGFloat yy = cy - 56 + i * 39;
+            circle(x - 25, yy + 7, 3.6, colors[i]);
+            label(names[i], NSMakeRect(x - 17, yy - 1, 75, 16), 12, NSColor.labelColor, NSTextAlignmentLeft);
+            label(cap ? bytes(sizes[i]) : @"—", NSMakeRect(x - 50, yy + 14, 100, 17), 12, NSColor.labelColor,
+                  NSTextAlignmentCenter);
+        }
+        NSImage *finder = [_icons objectForKey:@"Finder"];
+        if (!finder) {
+            finder = monochromeMenuIcon(
+                [NSWorkspace.sharedWorkspace iconForFile:@"/System/Library/CoreServices/Finder.app"]);
+            if (finder)
+                [_icons setObject:finder forKey:@"Finder"];
+        }
+        drawMenuIcon(finder, NSMakeRect(16, y + 6, 16, 16));
+    } else if (c.kind == Chart)
+        [self drawChart:c y:y width:w];
 }
 @end
 
@@ -493,14 +466,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
         _panel.backgroundColor = NSColor.clearColor;
         _panel.hasShadow = YES;
         _panel.level = NSPopUpMenuWindowLevel;
-        _scroll = [[NSScrollView alloc] initWithFrame:_panel.contentView.bounds];
-        _scroll.hasVerticalScroller = YES;
-        _scroll.scrollerStyle = NSScrollerStyleOverlay;
-        _scroll.autohidesScrollers = YES;
-        _scroll.drawsBackground = NO;
-        _scroll.wantsLayer = YES;
-        _scroll.layer.cornerRadius = 10;
-        _scroll.layer.masksToBounds = YES;
+        _scroll = [[MenuScrollView alloc] initWithFrame:_panel.contentView.bounds];
         _panel.contentView = _scroll;
         _canvas = [[FlyoutCanvas alloc] initWithFrame:NSMakeRect(0, 0, 270, 200)];
         _canvas.owner = self;
@@ -640,8 +606,9 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     [self primary:Memory height:112 target:nil];
     [self list:nil
           rows:@[
-              colored(@"App", bytes(ram * a), blue()), colored(@"Wired", bytes(ram * b), pink()),
-              colored(@"Compressed", bytes(ram * c), yellow()),
+              colored(@"App", bytes(ram * a), primarySeries()),
+              colored(@"Wired", bytes(ram * b), secondarySeries()),
+              colored(@"Compressed", bytes(ram * c), tertiarySeries()),
               colored(@"Free", bytes(ram * MAX(0, 1 - a - b - c)), NSColor.tertiaryLabelColor)
           ]];
     [self processes:d.memoryProcesses title:@"Processes" section:Memory];
@@ -674,8 +641,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                 @[ name, time, tunnel ? @"lock.fill" : @"wifi", [@"interface/" stringByAppendingString:bsd] ]
             ]];
     }
-    [self list:@"Public IP Addresses" rows:@[ row(d.network[@"public"], @"") ]].value =
-        flag(d.network[@"country"]);
+    [self list:@"Public IP Addresses" rows:@[ row(d.network[@"public"], @"") ]].value = d.network[@"country"];
     NSMutableArray *addresses = [NSMutableArray array];
     for (NSString *s in d.network[@"addresses"])
         [addresses addObject:row(s, @"")];
