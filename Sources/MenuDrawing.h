@@ -1,5 +1,17 @@
 #import <AppKit/AppKit.h>
 
+static inline NSFont *menuFont(CGFloat size) {
+    if (@available(macOS 26, *))
+        return [NSFont systemFontOfSize:size weight:size <= 12 ? NSFontWeightSemibold : NSFontWeightMedium];
+    return [NSFont systemFontOfSize:size];
+}
+
+static inline NSColor *menuSecondaryLabel(void) {
+    if (@available(macOS 26, *))
+        return [NSColor.labelColor colorWithAlphaComponent:.85];
+    return NSColor.secondaryLabelColor;
+}
+
 static inline NSColor *primarySeries(void) {
     return [NSColor colorWithSRGBRed:.035 green:.48 blue:.985 alpha:1];
 }

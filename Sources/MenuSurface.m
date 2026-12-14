@@ -3,15 +3,16 @@
 
 static const CGFloat sectionCornerRadius = 11;
 static const CGFloat backdropExpansion = 156;
-static const CGFloat fadeWidth = 144;
 
-// Finish the fade outside the window, including the narrow gap to the next column.
-static CGFloat edgeOpacity(CGFloat distance) {
-    CGFloat t = MIN(1, MAX(0, (backdropExpansion - distance) / fadeWidth));
+// Distances are negative inside a panel. The shadow starts fading under the glass,
+// while the blur stays at full strength through the gaps between panels.
+static CGFloat edgeOpacity(CGFloat distance, CGFloat start, CGFloat end) {
+    CGFloat t = MIN(1, MAX(0, (end - distance) / (end - start)));
     return t * t * (3 - 2 * t);
 }
 
-static NSBitmapImageRep *backdropMask(NSRect frame, NSArray<NSValue *> *panels) {
+static NSBitmapImageRep *backdropGradient(NSRect frame, NSArray<NSValue *> *panels,
+                                          CGFloat start, CGFloat end) {
     // This smooth gradient needs only one sample every three points. Work in screen coordinates
     // so clipping the backdrop at the menu bar or Dock never introduces another fade.
     NSInteger width = ceil(NSWidth(frame) / 3), height = ceil(NSHeight(frame) / 3);
@@ -34,18 +35,20 @@ static NSBitmapImageRep *backdropMask(NSRect frame, NSArray<NSValue *> *panels) 
         NSRect panel = value.rectValue;
         for (NSInteger x = 0; x < width; x++) {
             CGFloat px = NSMinX(frame) + (x + .5) * dx;
-            horizontal[x] = edgeOpacity(MAX(NSMinX(panel) - px, px - NSMaxX(panel)));
+            horizontal[x] = edgeOpacity(MAX(NSMinX(panel) - px, px - NSMaxX(panel)), start, end);
         }
         for (NSInteger y = 0; y < height; y++) {
             CGFloat py = NSMaxY(frame) - (y + .5) * dy;
-            CGFloat vertical = edgeOpacity(MAX(NSMinY(panel) - py, py - NSMaxY(panel)));
+            CGFloat top = NSMaxY(panel) == NSMaxY(frame) ? start : py - NSMaxY(panel);
+            CGFloat vertical = edgeOpacity(MAX(NSMinY(panel) - py, top), start, end);
             if (vertical == 0)
                 continue;
             unsigned char *row = data + y * stride;
             for (NSInteger x = 0; x < width; x++) {
                 unsigned char alpha = (unsigned char)(255 * horizontal[x] * vertical + .5);
-                // Use the strongest blur at each point, without stacking effects at joins.
-                row[x * 2 + 1] = MAX(row[x * 2 + 1], alpha);
+                // Blend overlapping fades into one shape before applying any dimming.
+                unsigned char *pixel = &row[x * 2 + 1];
+                *pixel += ((255 - *pixel) * alpha + 127) / 255;
             }
         }
     }
@@ -82,8 +85,17 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
             for (CALayer *overlay in group.sublayers)
                 if (overlay != layer)
                     overlay.hidden = YES;
-            if (layer.filters.count > 1)
-                layer.filters = @[ blur ];
+            // A full popover blur smears entire rows of background text into a solid band.
+            // Work on a copy so other AppKit materials keep their system radius.
+            if (layer.filters.count > 1) {
+                id subtle = [blur copy];
+                @try {
+                    [subtle setValue:@1.4 forKey:@"inputRadius"];
+                } @catch (NSException *exception) {
+                    subtle = blur;
+                }
+                layer.filters = @[ subtle ];
+            }
             [CATransaction commit];
             return;
         }
@@ -94,6 +106,7 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
 @implementation MenuBackdrop {
     NSArray<NSValue *> *_panels;
     CALayer *_mask;
+    CALayer *_shadowGradient;
 }
 - (instancetype)init {
     if ((self = [super initWithContentRect:NSMakeRect(0, 0, 1, 1)
@@ -106,20 +119,20 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
         self.ignoresMouseEvents = YES;
         self.animationBehavior = NSWindowAnimationBehaviorNone;
         self.level = NSPopUpMenuWindowLevel;
+        self.contentView.wantsLayer = YES;
         NSVisualEffectView *blur = [[UntintedBlurView alloc] initWithFrame:self.contentView.bounds];
+        blur.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         blur.blendingMode = NSVisualEffectBlendingModeBehindWindow;
         blur.state = NSVisualEffectStateActive;
         blur.material = NSVisualEffectMaterialPopover;
         blur.wantsLayer = YES;
         _mask = [CALayer layer];
         blur.layer.mask = _mask;
-        // The faint neutral shadow and the blur share one mask, even where panels meet.
-        NSView *shade = [[NSView alloc] initWithFrame:blur.bounds];
-        shade.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        shade.wantsLayer = YES;
-        shade.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:.10].CGColor;
-        [blur addSubview:shade];
-        self.contentView = blur;
+        [self.contentView addSubview:blur];
+        _shadowGradient = [CALayer layer];
+        _shadowGradient.opacity = .10;
+        _shadowGradient.zPosition = 1;
+        [self.contentView.layer addSublayer:_shadowGradient];
     }
     return self;
 }
@@ -148,13 +161,16 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
     }
     if (!NSEqualRects(frame, self.frame) || ![_panels isEqualToArray:panels]) {
         _panels = [panels copy];
-        NSBitmapImageRep *mask = backdropMask(frame, panels);
+        NSBitmapImageRep *mask = backdropGradient(frame, panels, 6, 60);
+        NSBitmapImageRep *shadow = backdropGradient(frame, panels, -64, 140);
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         if (!NSEqualRects(frame, self.frame))
             [self setFrame:frame display:NO];
         _mask.frame = self.contentView.bounds;
         _mask.contents = (__bridge id)mask.CGImage;
+        _shadowGradient.frame = self.contentView.bounds;
+        _shadowGradient.contents = (__bridge id)shadow.CGImage;
         [CATransaction commit];
     }
     if (self.parentWindow != window) {
@@ -283,8 +299,12 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
         NSView *surface;
         if (@available(macOS 26, *)) {
             NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:frame];
-            // Keep label contrast inside each card independent of the untinted backdrop.
-            glass.style = NSGlassEffectViewStyleRegular;
+            // Regular glass casts a shadow that gets cut off at the scroll view's bounds.
+            glass.style = NSGlassEffectViewStyleClear;
+            glass.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+            // AppKit already darkens the glass in non-key flyouts.
+            if (self.window.canBecomeKeyWindow)
+                glass.tintColor = [NSColor colorWithWhite:0 alpha:.275];
             glass.cornerRadius = sectionCornerRadius;
             glass.contentView = content;
             surface = glass;

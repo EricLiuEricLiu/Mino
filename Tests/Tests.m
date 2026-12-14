@@ -83,7 +83,8 @@ static int checkMemoryRing(NSView *view) {
     if (@available(macOS 26, *)) {
         NSGlassEffectView *glass = (NSGlassEffectView *)firstSubviewOfClass(view, NSGlassEffectView.class);
         CHECK(glass.contentView != nil);
-        CHECK(glass.style == NSGlassEffectViewStyleRegular && glass.tintColor == nil);
+        CHECK(glass.style == NSGlassEffectViewStyleClear && glass.tintColor == nil);
+        CHECK([glass.effectiveAppearance.name isEqual:NSAppearanceNameDarkAqua]);
         area = [glass.contentView convertRect:area fromView:view];
         view = glass.contentView;
     }
@@ -131,8 +132,10 @@ static NSWindow *menuChild(NSWindow *parent) {
 
 static int checkBackdrop(MenuBackdrop *backdrop, NSWindow *menu) {
     CHECK(backdrop.visible && backdrop.ignoresMouseEvents && !backdrop.hasShadow);
-    CHECK([backdrop.contentView isKindOfClass:NSVisualEffectView.class]);
-    CALayer *mask = backdrop.contentView.layer.mask;
+    CHECK(!backdrop.opaque && backdrop.backgroundColor.alphaComponent == 0);
+    NSView *blur = firstSubviewOfClass(backdrop.contentView, NSVisualEffectView.class);
+    CHECK(blur && NSEqualRects(blur.frame, backdrop.contentView.bounds));
+    CALayer *mask = blur.layer.mask;
     CHECK(mask.contents && NSEqualRects(mask.frame, backdrop.contentView.bounds));
     NSBitmapImageRep *pixels = [[NSBitmapImageRep alloc] initWithCGImage:(__bridge CGImageRef)mask.contents];
     NSRect bounds = menu.frame;

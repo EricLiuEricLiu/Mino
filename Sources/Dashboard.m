@@ -25,7 +25,7 @@ static void text(NSString *str, NSRect rect, CGFloat size, NSColor *color, NSTex
     style.lineBreakMode = NSLineBreakByTruncatingTail;
     [str drawInRect:rect
         withAttributes:@{
-            NSFontAttributeName : [NSFont systemFontOfSize:size],
+            NSFontAttributeName : menuFont(size),
             NSForegroundColorAttributeName : color,
             NSParagraphStyleAttributeName : style
         }];
@@ -36,7 +36,7 @@ static void dot(CGFloat x, CGFloat y, NSColor *color) {
 }
 static void lineRow(NSString *left, NSString *right, NSRect row) {
     CGFloat leftWidth =
-        ceil([left sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:12]}].width);
+        ceil([left sizeWithAttributes:@{NSFontAttributeName : menuFont(12)}].width);
     NSRect title, value;
     NSDivideRect(row, &title, &value, leftWidth + 4, NSMinXEdge);
     text(left, title, 12, primarySeries(), NSTextAlignmentLeft);
@@ -81,11 +81,11 @@ static void gauge(CGFloat x, CGFloat y, CGFloat diameter, NSString *value, NSStr
         NSMutableAttributedString *number = [[NSMutableAttributedString alloc]
             initWithString:value
                 attributes:@{
-                    NSFontAttributeName : [NSFont systemFontOfSize:valueSize],
+                    NSFontAttributeName : menuFont(valueSize),
                     NSForegroundColorAttributeName : NSColor.labelColor
                 }];
         [number addAttribute:NSFontAttributeName
-                       value:[NSFont systemFontOfSize:valueSize * .64]
+                       value:menuFont(valueSize * .64)
                        range:NSMakeRange(value.length - 1, 1)];
         [number drawAtPoint:NSMakePoint(x - number.size.width / 2, top)];
     } else {
@@ -94,7 +94,7 @@ static void gauge(CGFloat x, CGFloat y, CGFloat diameter, NSString *value, NSStr
     }
     if (label)
         text(label, NSMakeRect(x - diameter / 2, top + valueSize + 1, diameter, 16), labelSize,
-             NSColor.secondaryLabelColor, NSTextAlignmentCenter);
+             menuSecondaryLabel(), NSTextAlignmentCenter);
 }
 
 static void drawHistory(NSData *data, Section section, NSSize size) {
@@ -458,7 +458,7 @@ static NSString *pageForSection(Section section) {
     drawMenuIcon(icon, NSMakeRect(x, y, 15, 15));
     NSString *value = [NSString stringWithFormat:@"%.1f%%", row.gpu];
     CGFloat valueWidth =
-        ceil([value sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:12]}].width) + 1;
+        ceil([value sizeWithAttributes:@{NSFontAttributeName : menuFont(12)}].width) + 1;
     text(row.name, NSMakeRect(x + 19, y - 1, NSWidth(rect) - 23 - valueWidth, 17), 12, NSColor.labelColor,
          NSTextAlignmentLeft);
     text(value, NSMakeRect(NSMaxX(rect) - valueWidth, y - 1, valueWidth, 17), 12, NSColor.labelColor,
@@ -481,11 +481,11 @@ static NSString *pageForSection(Section section) {
             NSString *legend = i ? @"Download" : @"Upload";
             CGFloat start =
                 x + (column -
-                     [legend sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:12]}].width -
+                     [legend sizeWithAttributes:@{NSFontAttributeName : menuFont(12)}].width -
                      13) /
                         2;
             dot(start, y + 29, i ? primarySeries() : secondarySeries());
-            text(legend, NSMakeRect(start + 12, y + 25, 85, 18), 12, NSColor.secondaryLabelColor,
+            text(legend, NSMakeRect(start + 12, y + 25, 85, 18), 12, menuSecondaryLabel(),
                  NSTextAlignmentLeft);
         }
         [self graph:YES inRect:NSMakeRect(left, y + 45, w, NSHeight(card) > 100 ? NSHeight(card) - 71 : 45)];
@@ -554,7 +554,7 @@ static NSString *pageForSection(Section section) {
                        : NAN;
         gauge(left + 13, y + 21, 26, fmt(100 * used, @""), nil, 10, used, 0, 0);
         text(d.diskName ?: @"Macintosh HD", NSMakeRect(left + 32, y + 4, w - 52, 16), 12,
-             NSColor.secondaryLabelColor, NSTextAlignmentLeft);
+             menuSecondaryLabel(), NSTextAlignmentLeft);
         text(d.capacity ? [NSString stringWithFormat:@"%@ available", storage(d.available)] : @"—",
              NSMakeRect(left + 32, y + 21, w - 52, 16), 12, label, NSTextAlignmentLeft);
         dot(right - 8, y + 9, [secondarySeries() colorWithAlphaComponent:d.reading ? 1 : .2]);
@@ -574,7 +574,7 @@ static NSString *pageForSection(Section section) {
             if (i < 2) {
                 double clock = i == 0 ? h.cpuGHz : h.gpuGHz;
                 NSString *ghz = isfinite(clock) ? [NSString stringWithFormat:@"%.2fGHz", clock] : @"—";
-                text(ghz, NSMakeRect(x - 32, y + 51, 64, 16), 11, NSColor.secondaryLabelColor,
+                text(ghz, NSMakeRect(x - 32, y + 51, 64, 16), 11, menuSecondaryLabel(),
                      NSTextAlignmentCenter);
             }
         }

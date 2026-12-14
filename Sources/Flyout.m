@@ -48,7 +48,7 @@ static void label(NSString *s, NSRect r, CGFloat size, NSColor *color, NSTextAli
     style.lineBreakMode = NSLineBreakByTruncatingTail;
     [s drawInRect:r
         withAttributes:@{
-            NSFontAttributeName : [NSFont systemFontOfSize:size],
+            NSFontAttributeName : menuFont(size),
             NSForegroundColorAttributeName : color,
             NSParagraphStyleAttributeName : style
         }];
@@ -392,7 +392,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                 value.length
                     ? MIN(w * .61,
                           ceil(
-                              [value sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:12]}]
+                              [value sizeWithAttributes:@{NSFontAttributeName : menuFont(12)}]
                                   .width) +
                               2)
                     : 0;
