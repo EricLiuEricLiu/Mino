@@ -457,6 +457,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
 @end
 
 @implementation Flyout {
+    MenuBackdrop *_backdrop;
     FlyoutCanvas *_canvas;
     NSScrollView *_scroll;
     Flyout *_child;
@@ -479,6 +480,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
         _panel.backgroundColor = NSColor.clearColor;
         _panel.hasShadow = NO;
         _panel.level = NSPopUpMenuWindowLevel;
+        _backdrop = [MenuBackdrop new];
         _scroll = [[MenuScrollView alloc] initWithFrame:_panel.contentView.bounds];
         _panel.contentView = _scroll;
         _canvas = [[FlyoutCanvas alloc] initWithFrame:NSMakeRect(0, 0, 270, 200)];
@@ -495,6 +497,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
 - (void)dismiss {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [_child dismiss];
+    [_backdrop dismiss];
     [_panel.parentWindow removeChildWindow:_panel];
     [_panel orderOut:nil];
     _page = nil;
@@ -852,6 +855,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     }
     if (!_panel.visible)
         [_panel orderFront:nil];
+    [_backdrop showBehindWindow:_panel];
     if (_child.panel.visible && _pendingTarget)
         [self showChild];
 }

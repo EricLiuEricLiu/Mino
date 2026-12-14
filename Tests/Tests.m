@@ -11,6 +11,38 @@
         }                                                                                                    \
     } while (0)
 
+static int checkReadoutInk(NSImage *image, NSAppearanceName appearance, CGFloat expected) {
+    NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                       pixelsWide:2 * image.size.width
+                                                                       pixelsHigh:2 * image.size.height
+                                                                    bitsPerSample:8
+                                                                  samplesPerPixel:4
+                                                                         hasAlpha:YES
+                                                                         isPlanar:NO
+                                                                   colorSpaceName:NSDeviceRGBColorSpace
+                                                                      bytesPerRow:0
+                                                                     bitsPerPixel:0];
+    bitmap.size = image.size;
+    [[NSAppearance appearanceNamed:appearance] performAsCurrentDrawingAppearance:^{
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
+        [image drawAtPoint:NSZeroPoint fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
+        [NSGraphicsContext restoreGraphicsState];
+    }];
+    // Look for opaque strokes in the labels, excluding the network arrows.
+    NSInteger strokes = 0;
+    for (NSInteger y = 0; y < bitmap.pixelsHigh / 2; y++)
+        for (NSInteger x = 16; x < bitmap.pixelsWide; x++) {
+            NSColor *pixel = [bitmap colorAtX:x y:y];
+            if (pixel.alphaComponent > .98) {
+                CHECK(fabs(pixel.redComponent - expected) < .05);
+                strokes++;
+            }
+        }
+    CHECK(strokes > 50);
+    return 0;
+}
+
 static int checkHistory(void) {
     NSURL *url = [NSURL
         fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
@@ -51,6 +83,7 @@ static int checkMemoryRing(NSView *view) {
     if (@available(macOS 26, *)) {
         NSGlassEffectView *glass = (NSGlassEffectView *)firstSubviewOfClass(view, NSGlassEffectView.class);
         CHECK(glass.contentView != nil);
+        CHECK(glass.style == NSGlassEffectViewStyleRegular && glass.tintColor == nil);
         area = [glass.contentView convertRect:area fromView:view];
         view = glass.contentView;
     }
@@ -89,6 +122,21 @@ static int checkScrollFade(void) {
     return 0;
 }
 
+static NSWindow *menuChild(NSWindow *parent) {
+    for (NSWindow *child in parent.childWindows)
+        if ([child.contentView isKindOfClass:MenuScrollView.class])
+            return child;
+    return nil;
+}
+
+static int checkBackdrop(MenuBackdrop *backdrop, NSWindow *menu) {
+    CHECK(backdrop.visible && backdrop.ignoresMouseEvents && !backdrop.hasShadow);
+    NSRect expanded = NSInsetRect(menu.frame, -28, -28);
+    CHECK(NSEqualRects(backdrop.frame, NSIntersectionRect(expanded, menu.screen.visibleFrame)));
+    CHECK([backdrop.contentView isKindOfClass:NSVisualEffectView.class]);
+    return 0;
+}
+
 static int checkFlyouts(SystemSample sample, BatterySample battery) {
     Dashboard *dashboard = [Dashboard new];
     dashboard.archive = [History new];
@@ -107,6 +155,9 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
               history:[NSData dataWithBytes:&sample length:sizeof(sample)]
               details:d];
     [parent orderBack:nil];
+    MenuBackdrop *background = [MenuBackdrop new];
+    [background showBehindWindow:parent];
+    CHECK(checkBackdrop(background, parent) == 0);
     NSView *canvas = [(NSScrollView *)dashboard.view documentView];
     NSArray *controls = canvas.accessibilityChildren;
     for (Section section = Network; section < Launchers; section++) {
@@ -123,20 +174,23 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
                                              clickCount:0
                                                pressure:0];
             [canvas mouseMoved:move];
-            NSWindow *hovered = parent.childWindows.firstObject;
+            NSWindow *hovered = menuChild(parent);
             CHECK(hovered.visible);
             CHECK(NSWidth(hovered.frame) == (section == Memory ? 270 : 272));
         }
         CHECK([controls[section] accessibilityPerformPress]);
-        NSWindow *flyout = parent.childWindows.firstObject;
-        CHECK(flyout.visible && !flyout.hasShadow && parent.childWindows.count == 1);
+        NSWindow *flyout = menuChild(parent);
+        CHECK(flyout.visible && !flyout.hasShadow && parent.childWindows.count == 3);
         [flyout.contentView layoutSubtreeIfNeeded];
-        NSView *backdrop = firstSubviewOfClass(flyout.contentView, NSVisualEffectView.class);
-        CHECK(backdrop && NSEqualRects(backdrop.frame, flyout.contentView.bounds));
+        MenuBackdrop *backdrop = nil;
+        for (NSWindow *child in parent.childWindows)
+            if (child != background && [child isKindOfClass:MenuBackdrop.class])
+                backdrop = (MenuBackdrop *)child;
+        CHECK(checkBackdrop(backdrop, flyout) == 0);
         NSView *detail = [(NSScrollView *)flyout.contentView documentView];
         CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) >= 170);
         if (section == Memory) {
-            NSImage *mask = ((NSVisualEffectView *)backdrop).maskImage;
+            NSImage *mask = ((NSVisualEffectView *)backdrop.contentView).maskImage;
             NSBitmapImageRep *pixels = [NSBitmapImageRep imageRepWithData:mask.TIFFRepresentation];
             CHECK(pixels != nil);
             NSInteger w = pixels.pixelsWide, h = pixels.pixelsHigh;
@@ -160,8 +214,8 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
                                                pressure:0];
             [detail mouseMoved:move];
             // Opening either level must finish in the input event, without a dwell timer.
-            NSWindow *chart = flyout.childWindows.firstObject;
-            CHECK(chart.visible && !chart.hasShadow);
+            NSWindow *chart = menuChild(flyout);
+            CHECK(chart.visible && !chart.hasShadow && parent.childWindows.count == 4);
             NSView *graph = [(NSScrollView *)chart.contentView documentView];
             NSPopUpButton *selector = (NSPopUpButton *)firstSubviewOfClass(graph, NSPopUpButton.class);
             CHECK([graph hitTest:[selector convertPoint:NSMakePoint(NSMidX(selector.bounds),
@@ -173,6 +227,8 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         }
     }
     [dashboard dismissFlyouts];
+    CHECK(parent.childWindows.count == 1 && background.visible);
+    [background dismiss];
     CHECK(parent.childWindows.count == 0);
     [parent orderOut:nil];
     return 0;
@@ -187,9 +243,11 @@ int main(void) {
         Readout *readout = [[Readout alloc] initWithSystem:sample battery:battery];
         NSArray *reference = @[ @"11 KB/s", @"32 KB/s", @"17%", @"37%", @"33%", @"2:01", @"39%" ];
         CHECK([readout.fields isEqual:reference]);
-        CHECK(readout.image.isTemplate && readout.image.size.height == 22);
-        CHECK([readout.image TIFFRepresentation].length > 0);
-        CGFloat referenceWidth = readout.image.size.width;
+        NSImage *image = readout.image;
+        CHECK(!image.isTemplate && image.size.height == 22);
+        CHECK(checkReadoutInk(image, NSAppearanceNameAqua, 0) == 0);
+        CHECK(checkReadoutInk(image, NSAppearanceNameDarkAqua, 1) == 0);
+        CGFloat referenceWidth = image.size.width;
 
         sample.upload = 6123456;
         sample.download = 0;

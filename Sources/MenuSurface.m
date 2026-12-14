@@ -2,10 +2,12 @@
 #import <QuartzCore/QuartzCore.h>
 
 static const CGFloat sectionCornerRadius = 11;
+static const CGFloat backdropExpansion = 28;
+static const CGFloat fadeWidth = 38;
 
 static CGFloat edgeOpacity(CGFloat distance) {
     // A clear rim leaves the desktop untouched at the window boundary.
-    CGFloat t = MIN(1, MAX(0, (distance - 2) / 22));
+    CGFloat t = MIN(1, MAX(0, (distance - 2) / (fadeWidth - 2)));
     return t * t * (3 - 2 * t);
 }
 
@@ -13,7 +15,7 @@ static NSImage *backdropMask(void) {
     static NSImage *mask;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        const NSInteger width = 65, height = 129;
+        const NSInteger width = 2 * fadeWidth + 1, height = 2 * fadeWidth + 97;
         NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
                                                                            pixelsWide:width
                                                                            pixelsHigh:height
@@ -36,14 +38,93 @@ static NSImage *backdropMask(void) {
         }
         mask = [[NSImage alloc] initWithSize:NSMakeSize(width, height)];
         [mask addRepresentation:bitmap];
-        mask.capInsets = NSEdgeInsetsMake(24, 24, 24, 24);
+        mask.capInsets = NSEdgeInsetsMake(fadeWidth, fadeWidth, fadeWidth, fadeWidth);
         mask.resizingMode = NSImageResizingModeStretch;
     });
     return mask;
 }
 
+@interface UntintedBlurView : NSVisualEffectView
+@end
+
+@implementation UntintedBlurView
+- (void)updateLayer {
+    [super updateLayer];
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency)
+        return;
+    // AppKit groups the blur with tint layers. Only adjust a recognized blur group,
+    // leaving the system material intact if its layer structure changes.
+    for (CALayer *group in self.layer.sublayers) {
+        for (CALayer *layer in group.sublayers) {
+            id blur = nil;
+            for (id filter in layer.filters)
+                if ([filter respondsToSelector:@selector(name)] && [[filter name] isEqual:@"gaussianBlur"])
+                    blur = filter;
+            if (!blur)
+                continue;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            for (CALayer *overlay in group.sublayers)
+                if (overlay != layer)
+                    overlay.hidden = YES;
+            if (layer.filters.count > 1)
+                layer.filters = @[ blur ];
+            [CATransaction commit];
+            return;
+        }
+    }
+}
+@end
+
+@implementation MenuBackdrop
+- (instancetype)init {
+    if ((self = [super initWithContentRect:NSMakeRect(0, 0, 1, 1)
+                                styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                  backing:NSBackingStoreBuffered defer:YES])) {
+        self.opaque = NO;
+        self.backgroundColor = NSColor.clearColor;
+        self.hasShadow = NO;
+        self.hidesOnDeactivate = NO;
+        self.ignoresMouseEvents = YES;
+        self.animationBehavior = NSWindowAnimationBehaviorNone;
+        self.level = NSPopUpMenuWindowLevel;
+        NSVisualEffectView *blur = [[UntintedBlurView alloc] initWithFrame:self.contentView.bounds];
+        blur.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        blur.state = NSVisualEffectStateActive;
+        blur.material = NSVisualEffectMaterialPopover;
+        blur.maskImage = backdropMask();
+        self.contentView = blur;
+    }
+    return self;
+}
+- (void)showBehindWindow:(NSWindow *)window {
+    // Place every blur behind the entire menu stack so its outer fade cannot obscure a neighboring card.
+    NSWindow *root = window;
+    while (root.parentWindow)
+        root = root.parentWindow;
+    NSScreen *screen = window.screen ?: root.screen;
+    if (!screen || !window.visible)
+        return;
+    NSRect expanded = NSInsetRect(window.frame, -backdropExpansion, -backdropExpansion);
+    NSRect frame = NSIntersectionRect(expanded, screen.visibleFrame);
+    if (NSIsEmptyRect(frame)) {
+        [self dismiss];
+        return;
+    }
+    if (!NSEqualRects(frame, self.frame))
+        [self setFrame:frame display:NO];
+    if (self.parentWindow != root) {
+        [self.parentWindow removeChildWindow:self];
+        [root addChildWindow:self ordered:NSWindowBelow];
+    }
+}
+- (void)dismiss {
+    [self.parentWindow removeChildWindow:self];
+    [self orderOut:nil];
+}
+@end
+
 @implementation MenuScrollView {
-    NSVisualEffectView *_backdrop;
     CAGradientLayer *_scrollFade;
 }
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -55,14 +136,6 @@ static NSImage *backdropMask(void) {
         self.contentView.drawsBackground = NO;
         self.borderType = NSNoBorder;
         self.wantsLayer = YES;
-
-        _backdrop = [[NSVisualEffectView alloc] initWithFrame:self.bounds];
-        _backdrop.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-        _backdrop.state = NSVisualEffectStateActive;
-        _backdrop.material = NSVisualEffectMaterialPopover;
-        _backdrop.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        _backdrop.maskImage = backdropMask();
-        [self addSubview:_backdrop positioned:NSWindowBelow relativeTo:self.contentView];
 
         // A partial glass card should fade away as it scrolls across the viewport edge.
         self.contentView.wantsLayer = YES;
@@ -100,7 +173,6 @@ static NSImage *backdropMask(void) {
 }
 - (void)tile {
     [super tile];
-    _backdrop.frame = self.bounds;
     [self updateScrollFade];
 }
 @end
@@ -167,7 +239,8 @@ static NSImage *backdropMask(void) {
         NSView *surface;
         if (@available(macOS 26, *)) {
             NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:frame];
-            glass.style = NSGlassEffectViewStyleClear;
+            // Keep label contrast inside each card independent of the untinted backdrop.
+            glass.style = NSGlassEffectViewStyleRegular;
             glass.cornerRadius = sectionCornerRadius;
             glass.contentView = content;
             surface = glass;

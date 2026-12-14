@@ -27,11 +27,7 @@ static NSString *batteryTime(BatterySample battery) {
 
 static NSDictionary *textStyle(CGFloat size) {
     NSFont *font = [NSFont monospacedDigitSystemFontOfSize:size weight:NSFontWeightRegular];
-    return @{
-        NSFontAttributeName : font,
-        NSForegroundColorAttributeName : NSColor.blackColor,
-        NSStrokeWidthAttributeName : @(-2.0)
-    };
+    return @{ NSFontAttributeName : font, NSForegroundColorAttributeName : NSColor.textColor };
 }
 
 static void drawText(NSString *text, NSDictionary *style, CGFloat x, CGFloat baseline, BOOL rightAligned) {
@@ -50,7 +46,7 @@ static void drawArrow(CGFloat center, BOOL up) {
     CGFloat tail = center + (up ? -3 : 3);
     CGFloat wing = tip + (up ? -2.3 : 2.3);
     NSBezierPath *path = NSBezierPath.bezierPath;
-    path.lineWidth = 1.1;
+    path.lineWidth = 1;
     path.lineCapStyle = NSLineCapStyleRound;
     path.lineJoinStyle = NSLineJoinStyleRound;
     [path moveToPoint:NSMakePoint(3.5, tail)];
@@ -109,7 +105,7 @@ static void drawArrow(CGFloat center, BOOL up) {
                                  (void)rect;
                                  CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
                                  CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
-                                 [NSColor.blackColor setStroke];
+                                 [NSColor.textColor setStroke];
                                  drawArrow(16.5, YES);
                                  drawArrow(5.5, NO);
                                  drawText(f[0], small, rateEnd, 13, YES);
@@ -124,7 +120,8 @@ static void drawArrow(CGFloat center, BOOL up) {
                                  drawText(f[6], small, power, 2, NO);
                                  return YES;
                              }];
-    image.template = YES;
+    // The menu bar already dims inactive displays. Template rendering dims these glyphs again.
+    image.template = NO;
     return image;
 }
 @end

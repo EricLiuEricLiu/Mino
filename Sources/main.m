@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <IOKit/ps/IOPowerSources.h>
 #import "Dashboard.h"
+#import "MenuSurface.h"
 
 @interface MenuPanel : NSPanel
 @end
@@ -32,6 +33,7 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
     BOOL _systemSleeping;
     NSMutableData *_history;
     MenuPanel *_panel;
+    MenuBackdrop *_backdrop;
     id _outsideClick;
     Dashboard *_dashboard;
     History *_archive;
@@ -100,8 +102,10 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
                                                                                 toView:nil]];
     CGFloat x = MAX(NSMinX(visible), MIN(NSMinX(button), NSMaxX(visible) - size.width));
     NSRect frame = NSMakeRect(x, NSMaxY(visible) - size.height, size.width, size.height);
-    if (!NSEqualRects(frame, _panel.frame))
+    if (!NSEqualRects(frame, _panel.frame)) {
         [_panel setFrame:frame display:YES];
+        [_backdrop showBehindWindow:_panel];
+    }
 }
 
 static BOOL needsSectionSample(Section s) {
@@ -200,6 +204,8 @@ static BOOL needsSectionSample(Section s) {
     [_dashboard sizeForScreen:_item.button.window.screen ?: NSScreen.mainScreen];
     [self updateDashboard];
     [_panel makeKeyAndOrderFront:nil];
+    _backdrop = [MenuBackdrop new];
+    [_backdrop showBehindWindow:_panel];
     [_item.button highlight:YES];
     __weak StatsMenu *weakSelf = self;
     _outsideClick =
@@ -227,6 +233,8 @@ static BOOL needsSectionSample(Section s) {
     _reader = nil;
     _dashboard.sectionChanged = nil;
     [_dashboard dismissFlyouts];
+    [_backdrop dismiss];
+    _backdrop = nil;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(collectDetails) object:nil];
     _dashboard = nil;
     if (_outsideClick) {

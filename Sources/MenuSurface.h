@@ -1,5 +1,10 @@
 #import <AppKit/AppKit.h>
 
+@interface MenuBackdrop : NSPanel
+- (void)showBehindWindow:(NSWindow *)window;
+- (void)dismiss;
+@end
+
 @interface MenuScrollView : NSScrollView
 @end
 
