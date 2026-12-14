@@ -131,9 +131,32 @@ static NSWindow *menuChild(NSWindow *parent) {
 
 static int checkBackdrop(MenuBackdrop *backdrop, NSWindow *menu) {
     CHECK(backdrop.visible && backdrop.ignoresMouseEvents && !backdrop.hasShadow);
-    NSRect expanded = NSInsetRect(menu.frame, -28, -28);
-    CHECK(NSEqualRects(backdrop.frame, NSIntersectionRect(expanded, menu.screen.visibleFrame)));
     CHECK([backdrop.contentView isKindOfClass:NSVisualEffectView.class]);
+    CALayer *mask = backdrop.contentView.layer.mask;
+    CHECK(mask.contents && NSEqualRects(mask.frame, backdrop.contentView.bounds));
+    NSBitmapImageRep *pixels = [[NSBitmapImageRep alloc] initWithCGImage:(__bridge CGImageRef)mask.contents];
+    NSRect bounds = menu.frame;
+    NSRect visible = menu.screen.visibleFrame;
+    for (NSWindow *panel = menu; panel; panel = menuChild(panel)) {
+        bounds = NSUnionRect(bounds, panel.frame);
+        // Include every row gap and the two-point channel between adjacent windows.
+        NSRect area = NSIntersectionRect(NSInsetRect(panel.frame, -2, 0), visible);
+        for (CGFloat y = NSMinY(area) + .5; y < NSMaxY(area); y += 3)
+            for (int i = 0; i <= 2; i++) {
+                CGFloat x = NSMinX(area) + .5 + (NSWidth(area) - 1) * i / 2;
+                NSInteger px = (x - NSMinX(backdrop.frame)) * pixels.pixelsWide / NSWidth(backdrop.frame);
+                NSInteger py = (NSMaxY(backdrop.frame) - y) * pixels.pixelsHigh / NSHeight(backdrop.frame);
+                CHECK(px >= 0 && px < pixels.pixelsWide && py >= 0 && py < pixels.pixelsHigh);
+                CHECK([pixels colorAtX:px y:py].alphaComponent == 1);
+            }
+    }
+    NSRect expanded = NSInsetRect(bounds, -156, -156);
+    CHECK(NSEqualRects(backdrop.frame, NSIntersectionRect(expanded, visible)));
+    NSInteger y = pixels.pixelsHigh / 2;
+    if (NSMaxX(expanded) <= NSMaxX(visible))
+        CHECK([pixels colorAtX:pixels.pixelsWide - 1 y:y].alphaComponent == 0);
+    if (NSMinX(expanded) >= NSMinX(visible))
+        CHECK([pixels colorAtX:0 y:y].alphaComponent == 0);
     return 0;
 }
 
@@ -180,27 +203,13 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         }
         CHECK([controls[section] accessibilityPerformPress]);
         NSWindow *flyout = menuChild(parent);
-        CHECK(flyout.visible && !flyout.hasShadow && parent.childWindows.count == 3);
+        CHECK(flyout.visible && !flyout.hasShadow && parent.childWindows.count == 2);
         [flyout.contentView layoutSubtreeIfNeeded];
-        MenuBackdrop *backdrop = nil;
-        for (NSWindow *child in parent.childWindows)
-            if (child != background && [child isKindOfClass:MenuBackdrop.class])
-                backdrop = (MenuBackdrop *)child;
-        CHECK(checkBackdrop(backdrop, flyout) == 0);
+        CHECK(checkBackdrop(background, parent) == 0);
         NSView *detail = [(NSScrollView *)flyout.contentView documentView];
         CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) >= 170);
-        if (section == Memory) {
-            NSImage *mask = ((NSVisualEffectView *)backdrop.contentView).maskImage;
-            NSBitmapImageRep *pixels = [NSBitmapImageRep imageRepWithData:mask.TIFFRepresentation];
-            CHECK(pixels != nil);
-            NSInteger w = pixels.pixelsWide, h = pixels.pixelsHigh;
-            CHECK([pixels colorAtX:w / 2 y:h / 2].alphaComponent > .5);
-            CHECK([pixels colorAtX:0 y:h / 2].alphaComponent == 0);
-            CHECK([pixels colorAtX:w - 1 y:h / 2].alphaComponent == 0);
-            CHECK([pixels colorAtX:w / 2 y:0].alphaComponent == 0);
-            CHECK([pixels colorAtX:w / 2 y:h - 1].alphaComponent == 0);
+        if (section == Memory)
             CHECK(checkMemoryRing(detail) == 0);
-        }
         if (section == CPU) {
             NSPoint point = [detail convertPoint:NSMakePoint(50, 40) toView:nil];
             NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
@@ -215,7 +224,8 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
             [detail mouseMoved:move];
             // Opening either level must finish in the input event, without a dwell timer.
             NSWindow *chart = menuChild(flyout);
-            CHECK(chart.visible && !chart.hasShadow && parent.childWindows.count == 4);
+            CHECK(chart.visible && !chart.hasShadow && parent.childWindows.count == 2);
+            CHECK(checkBackdrop(background, parent) == 0);
             NSView *graph = [(NSScrollView *)chart.contentView documentView];
             NSPopUpButton *selector = (NSPopUpButton *)firstSubviewOfClass(graph, NSPopUpButton.class);
             CHECK([graph hitTest:[selector convertPoint:NSMakePoint(NSMidX(selector.bounds),
@@ -228,6 +238,7 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     }
     [dashboard dismissFlyouts];
     CHECK(parent.childWindows.count == 1 && background.visible);
+    CHECK(checkBackdrop(background, parent) == 0);
     [background dismiss];
     CHECK(parent.childWindows.count == 0);
     [parent orderOut:nil];

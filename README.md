@@ -15,7 +15,7 @@ The build produces `build/Stats Menu.app`. Click the readout to open the combine
 
 On macOS 26 and later, individual sections use regular Liquid Glass to keep labels readable over light and dark backgrounds. Earlier macOS versions use the system menu material. Graphs and legends share blue, pink, and gold accents in both appearances.
 
-The main menu and flyouts blur the desktop up to 28 points beyond their edges without extending the click targets. The blur fades to clear on all four sides. Stats Menu removes the tint when it recognizes AppKit’s blur layer. It keeps the system material when Reduce Transparency is enabled or the layer structure is unfamiliar.
+The main menu and flyouts share one backdrop. The blur stays at full strength between cards and columns, then fades to clear up to 156 points beyond the panels. A subtle shadow follows the same fade. The backdrop ignores clicks. Stats Menu removes the tint when it recognizes AppKit’s blur layer. It keeps the system material when Reduce Transparency is enabled or the layer structure is unfamiliar.
 
 The footer opens macOS utilities. Control-click the readout to quit. Reopening the app opens its dropdown if macOS places its readout under the hidden-items chevron.
 

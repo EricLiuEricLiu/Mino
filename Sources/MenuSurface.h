@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 
 @interface MenuBackdrop : NSPanel
++ (void)refreshForWindow:(NSWindow *)window;
 - (void)showBehindWindow:(NSWindow *)window;
 - (void)dismiss;
 @end

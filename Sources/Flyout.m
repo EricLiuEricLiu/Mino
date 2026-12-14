@@ -457,7 +457,6 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
 @end
 
 @implementation Flyout {
-    MenuBackdrop *_backdrop;
     FlyoutCanvas *_canvas;
     NSScrollView *_scroll;
     Flyout *_child;
@@ -480,7 +479,6 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
         _panel.backgroundColor = NSColor.clearColor;
         _panel.hasShadow = NO;
         _panel.level = NSPopUpMenuWindowLevel;
-        _backdrop = [MenuBackdrop new];
         _scroll = [[MenuScrollView alloc] initWithFrame:_panel.contentView.bounds];
         _panel.contentView = _scroll;
         _canvas = [[FlyoutCanvas alloc] initWithFrame:NSMakeRect(0, 0, 270, 200)];
@@ -496,10 +494,12 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
 }
 - (void)dismiss {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    NSWindow *parent = _panel.parentWindow;
+    [parent removeChildWindow:_panel];
     [_child dismiss];
-    [_backdrop dismiss];
-    [_panel.parentWindow removeChildWindow:_panel];
     [_panel orderOut:nil];
+    if (parent)
+        [MenuBackdrop refreshForWindow:parent];
     _page = nil;
     _pendingTarget = nil;
 }
@@ -845,7 +845,9 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     x = MAX(NSMinX(screen), MIN(x, NSMaxX(screen) - _width));
     CGFloat y = MAX(NSMinY(screen), MIN(NSMaxY(anchor) - h, NSMaxY(screen) - h));
     NSRect frame = NSMakeRect(x, y, _width, h);
-    if (!NSEqualRects(frame, _panel.frame))
+    BOOL moved = !NSEqualRects(frame, _panel.frame);
+    BOOL opening = !_panel.visible || _panel.parentWindow != parent;
+    if (moved)
         [_panel setFrame:frame display:NO];
     if (changed)
         [_canvas scrollPoint:NSZeroPoint];
@@ -855,8 +857,9 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     }
     if (!_panel.visible)
         [_panel orderFront:nil];
-    [_backdrop showBehindWindow:_panel];
     if (_child.panel.visible && _pendingTarget)
         [self showChild];
+    if (moved || opening)
+        [MenuBackdrop refreshForWindow:parent];
 }
 @end

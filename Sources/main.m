@@ -232,9 +232,9 @@ static BOOL needsSectionSample(Section s) {
     _collecting = NO;
     _reader = nil;
     _dashboard.sectionChanged = nil;
-    [_dashboard dismissFlyouts];
     [_backdrop dismiss];
     _backdrop = nil;
+    [_dashboard dismissFlyouts];
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(collectDetails) object:nil];
     _dashboard = nil;
     if (_outsideClick) {

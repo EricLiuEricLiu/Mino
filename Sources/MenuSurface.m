@@ -2,46 +2,61 @@
 #import <QuartzCore/QuartzCore.h>
 
 static const CGFloat sectionCornerRadius = 11;
-static const CGFloat backdropExpansion = 28;
-static const CGFloat fadeWidth = 38;
+static const CGFloat backdropExpansion = 156;
+static const CGFloat fadeWidth = 144;
 
+// Finish the fade outside the window, including the narrow gap to the next column.
 static CGFloat edgeOpacity(CGFloat distance) {
-    // A clear rim leaves the desktop untouched at the window boundary.
-    CGFloat t = MIN(1, MAX(0, (distance - 2) / (fadeWidth - 2)));
+    CGFloat t = MIN(1, MAX(0, (backdropExpansion - distance) / fadeWidth));
     return t * t * (3 - 2 * t);
 }
 
-static NSImage *backdropMask(void) {
-    static NSImage *mask;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        const NSInteger width = 2 * fadeWidth + 1, height = 2 * fadeWidth + 97;
-        NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
-                                                                           pixelsWide:width
-                                                                           pixelsHigh:height
-                                                                        bitsPerSample:8
-                                                                      samplesPerPixel:2
-                                                                             hasAlpha:YES
-                                                                             isPlanar:NO
-                                                                       colorSpaceName:NSDeviceWhiteColorSpace
-                                                                          bytesPerRow:0
-                                                                         bitsPerPixel:0];
+static NSBitmapImageRep *backdropMask(NSRect frame, NSArray<NSValue *> *panels) {
+    // This smooth gradient needs only one sample every three points. Work in screen coordinates
+    // so clipping the backdrop at the menu bar or Dock never introduces another fade.
+    NSInteger width = ceil(NSWidth(frame) / 3), height = ceil(NSHeight(frame) / 3);
+    NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                       pixelsWide:width
+                                                                       pixelsHigh:height
+                                                                    bitsPerSample:8
+                                                                  samplesPerPixel:2
+                                                                         hasAlpha:YES
+                                                                         isPlanar:NO
+                                                                   colorSpaceName:NSDeviceWhiteColorSpace
+                                                                      bytesPerRow:0
+                                                                     bitsPerPixel:0];
+    unsigned char *data = bitmap.bitmapData;
+    NSInteger stride = bitmap.bytesPerRow;
+    memset(data, 0, stride * height);
+    CGFloat dx = NSWidth(frame) / width, dy = NSHeight(frame) / height;
+    CGFloat horizontal[width];
+    for (NSValue *value in panels) {
+        NSRect panel = value.rectValue;
+        for (NSInteger x = 0; x < width; x++) {
+            CGFloat px = NSMinX(frame) + (x + .5) * dx;
+            horizontal[x] = edgeOpacity(MAX(NSMinX(panel) - px, px - NSMaxX(panel)));
+        }
         for (NSInteger y = 0; y < height; y++) {
-            unsigned char *row = bitmap.bitmapData + y * bitmap.bytesPerRow;
-            CGFloat vertical = edgeOpacity(MIN(y, height - 1 - y));
-            CGFloat strength = .88 - .40 * y / (height - 1);
+            CGFloat py = NSMaxY(frame) - (y + .5) * dy;
+            CGFloat vertical = edgeOpacity(MAX(NSMinY(panel) - py, py - NSMaxY(panel)));
+            if (vertical == 0)
+                continue;
+            unsigned char *row = data + y * stride;
             for (NSInteger x = 0; x < width; x++) {
-                CGFloat horizontal = edgeOpacity(MIN(x, width - 1 - x));
-                unsigned char alpha = (unsigned char)lround(255 * horizontal * vertical * strength);
-                row[x * 2] = row[x * 2 + 1] = alpha;
+                unsigned char alpha = (unsigned char)(255 * horizontal[x] * vertical + .5);
+                // Use the strongest blur at each point, without stacking effects at joins.
+                row[x * 2 + 1] = MAX(row[x * 2 + 1], alpha);
             }
         }
-        mask = [[NSImage alloc] initWithSize:NSMakeSize(width, height)];
-        [mask addRepresentation:bitmap];
-        mask.capInsets = NSEdgeInsetsMake(fadeWidth, fadeWidth, fadeWidth, fadeWidth);
-        mask.resizingMode = NSImageResizingModeStretch;
-    });
-    return mask;
+    }
+    return bitmap;
+}
+
+static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
+    [panels addObject:[NSValue valueWithRect:window.frame]];
+    for (NSWindow *child in window.childWindows)
+        if (child.visible && [child.contentView isKindOfClass:MenuScrollView.class])
+            collectPanels(child, panels);
 }
 
 @interface UntintedBlurView : NSVisualEffectView
@@ -76,7 +91,10 @@ static NSImage *backdropMask(void) {
 }
 @end
 
-@implementation MenuBackdrop
+@implementation MenuBackdrop {
+    NSArray<NSValue *> *_panels;
+    CALayer *_mask;
+}
 - (instancetype)init {
     if ((self = [super initWithContentRect:NSMakeRect(0, 0, 1, 1)
                                 styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
@@ -92,30 +110,56 @@ static NSImage *backdropMask(void) {
         blur.blendingMode = NSVisualEffectBlendingModeBehindWindow;
         blur.state = NSVisualEffectStateActive;
         blur.material = NSVisualEffectMaterialPopover;
-        blur.maskImage = backdropMask();
+        blur.wantsLayer = YES;
+        _mask = [CALayer layer];
+        blur.layer.mask = _mask;
+        // The faint neutral shadow and the blur share one mask, even where panels meet.
+        NSView *shade = [[NSView alloc] initWithFrame:blur.bounds];
+        shade.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        shade.wantsLayer = YES;
+        shade.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:.10].CGColor;
+        [blur addSubview:shade];
         self.contentView = blur;
     }
     return self;
 }
++ (void)refreshForWindow:(NSWindow *)window {
+    while (window.parentWindow)
+        window = window.parentWindow;
+    for (NSWindow *child in window.childWindows)
+        if ([child isKindOfClass:MenuBackdrop.class]) {
+            [(MenuBackdrop *)child showBehindWindow:window];
+            return;
+        }
+}
 - (void)showBehindWindow:(NSWindow *)window {
-    // Place every blur behind the entire menu stack so its outer fade cannot obscure a neighboring card.
-    NSWindow *root = window;
-    while (root.parentWindow)
-        root = root.parentWindow;
-    NSScreen *screen = window.screen ?: root.screen;
-    if (!screen || !window.visible)
+    if (!window.screen || !window.visible)
         return;
-    NSRect expanded = NSInsetRect(window.frame, -backdropExpansion, -backdropExpansion);
-    NSRect frame = NSIntersectionRect(expanded, screen.visibleFrame);
+    NSMutableArray<NSValue *> *panels = [NSMutableArray array];
+    collectPanels(window, panels);
+    NSRect bounds = window.frame;
+    for (NSValue *panel in panels)
+        bounds = NSUnionRect(bounds, panel.rectValue);
+    NSRect expanded = NSInsetRect(bounds, -backdropExpansion, -backdropExpansion);
+    NSRect frame = NSIntersectionRect(expanded, window.screen.visibleFrame);
     if (NSIsEmptyRect(frame)) {
         [self dismiss];
         return;
     }
-    if (!NSEqualRects(frame, self.frame))
-        [self setFrame:frame display:NO];
-    if (self.parentWindow != root) {
+    if (!NSEqualRects(frame, self.frame) || ![_panels isEqualToArray:panels]) {
+        _panels = [panels copy];
+        NSBitmapImageRep *mask = backdropMask(frame, panels);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (!NSEqualRects(frame, self.frame))
+            [self setFrame:frame display:NO];
+        _mask.frame = self.contentView.bounds;
+        _mask.contents = (__bridge id)mask.CGImage;
+        [CATransaction commit];
+    }
+    if (self.parentWindow != window) {
         [self.parentWindow removeChildWindow:self];
-        [root addChildWindow:self ordered:NSWindowBelow];
+        [window addChildWindow:self ordered:NSWindowBelow];
     }
 }
 - (void)dismiss {
