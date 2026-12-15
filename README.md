@@ -13,7 +13,9 @@ make run
 
 The build produces `build/Stats Menu.app`. Click the readout to open the combined menu. Hover over a card to open its detailed panel. Move sideways into the panel to inspect individual cores, network interfaces, temperature sensors, and history charts. Graphs have a time-range selector. The battery bar opens charge history. The disk activity dots open read/write history. The disk capacity ring opens Finder.
 
-On macOS 26 and later, individual sections use clear Liquid Glass with light text and colored graphs. The main window uses a neutral glass tint to balance the darker material macOS gives inactive flyouts. Earlier macOS versions use the system menu material.
+On macOS 26 and later, both columns use the same soft, clear Liquid Glass with light text and colored graphs. Earlier macOS versions use the system menu material.
+
+Hovering brightens the active card while its flyout is open. The first card in the flyout lines up with the top of the hovered card. Longer lists scroll, and the flyout shifts up only if the first card would be cut off. Press Escape to close the menu.
 
 The main menu and flyouts share one click-through backdrop. A small blur softens details between cards and columns. A separate neutral shadow fades more gradually beyond the cards. Stats Menu tunes the blur when it recognizes AppKit’s effect layers. It keeps the system material when Reduce Transparency is enabled or the layer structure is unfamiliar.
 

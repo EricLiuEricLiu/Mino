@@ -108,6 +108,14 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
     CALayer *_mask;
     CALayer *_shadowGradient;
 }
+// Keep keyboard focus off both glass columns so AppKit gives them the same soft finish.
+- (BOOL)canBecomeKeyWindow {
+    return YES;
+}
+- (void)cancelOperation:(id)sender {
+    (void)sender;
+    [self.parentWindow close];
+}
 - (instancetype)init {
     if ((self = [super initWithContentRect:NSMakeRect(0, 0, 1, 1)
                                 styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
@@ -253,6 +261,12 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
 @implementation SectionContent
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
+    if (_canvas.highlightedSection == _index) {
+        [[NSColor colorWithWhite:1 alpha:.11] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:self.bounds
+                                        xRadius:sectionCornerRadius
+                                        yRadius:sectionCornerRadius] fill];
+    }
     // The shared renderers and hit targets use document coordinates, including while scrolling.
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform *offset = [NSAffineTransform transform];
@@ -268,11 +282,21 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
     NSMutableArray<NSView *> *_surfaces;
     NSMutableArray<SectionContent *> *_contents;
 }
+- (void)setHighlightedSection:(NSUInteger)index {
+    if (_highlightedSection == index)
+        return;
+    if (_highlightedSection < _contents.count)
+        _contents[_highlightedSection].needsDisplay = YES;
+    _highlightedSection = index;
+    if (index < _contents.count)
+        _contents[index].needsDisplay = YES;
+}
 - (BOOL)isFlipped {
     return YES;
 }
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
+        _highlightedSection = NSNotFound;
         _surfaces = [NSMutableArray array];
         _contents = [NSMutableArray array];
         _stack = [[FlippedMenuView alloc] initWithFrame:self.bounds];
@@ -302,9 +326,6 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
             // Regular glass casts a shadow that gets cut off at the scroll view's bounds.
             glass.style = NSGlassEffectViewStyleClear;
             glass.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-            // AppKit already darkens the glass in non-key flyouts.
-            if (self.window.canBecomeKeyWindow)
-                glass.tintColor = [NSColor colorWithWhite:0 alpha:.275];
             glass.cornerRadius = sectionCornerRadius;
             glass.contentView = content;
             surface = glass;

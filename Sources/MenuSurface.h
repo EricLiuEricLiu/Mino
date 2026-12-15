@@ -10,6 +10,7 @@
 @end
 
 @interface MenuCanvas : NSView
+@property(nonatomic) NSUInteger highlightedSection;
 - (NSView *)contentForSection:(NSUInteger)index frame:(NSRect)frame;
 - (void)finishSections:(NSUInteger)count;
 - (void)drawSectionAtIndex:(NSUInteger)index inFrame:(NSRect)frame;

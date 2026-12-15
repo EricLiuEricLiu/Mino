@@ -357,6 +357,7 @@ static NSString *pageForSection(Section section) {
         self.sectionChanged(section);
 }
 - (void)hideSection {
+    self.highlightedSection = NSNotFound;
     _hovered = NoSection;
     _target = nil;
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
@@ -414,6 +415,7 @@ static NSString *pageForSection(Section section) {
 - (void)showSection:(Section)section {
     if (section < 0 || section >= Launchers || !self.window.visible)
         return;
+    self.highlightedSection = section;
     if (!_flyout) {
         _flyout = [Flyout new];
         __weak DashboardCanvas *weakSelf = self;

@@ -3,6 +3,8 @@
 #import "MenuSurface.h"
 #import <SystemConfiguration/SystemConfiguration.h>
 
+static const CGFloat flyoutInset = 8;
+
 static NSString *units(double value, NSString *unit, int digits) {
     return isfinite(value) ? [NSString stringWithFormat:@"%.*f%@", digits, value, unit] : @"—";
 }
@@ -130,7 +132,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     [self mouseMoved:e];
 }
 - (NSString *)targetAt:(NSPoint)p rect:(NSRect *)anchor {
-    CGFloat y = 8, w = NSWidth(self.bounds);
+    CGFloat y = flyoutInset, w = NSWidth(self.bounds);
     for (Card *c in _cards) {
         NSRect r = NSMakeRect(8, y, w - 16, c.height);
         if (NSPointInRect(p, r)) {
@@ -186,7 +188,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     [self.owner activate:sender.identifier sender:sender];
 }
 - (void)layoutCards {
-    CGFloat y = 8, w = NSWidth(self.frame);
+    CGFloat y = flyoutInset, w = NSWidth(self.frame);
     BOOL chart = NO, footer = NO;
     _disconnect.hidden = YES;
     NSMutableArray *elements = [NSMutableArray array];
@@ -838,13 +840,15 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     [_canvas setFrameSize:NSMakeSize(_width, _canvas.frame.size.height)];
     [_canvas layoutCards];
     NSRect screen = (parent.screen ?: NSScreen.mainScreen).visibleFrame;
-    CGFloat h = MIN(screen.size.height, NSHeight(_canvas.frame));
+    // Align the glass edges and let longer lists scroll below the hovered row.
+    CGFloat firstCard = MIN(NSHeight(screen), _cards.firstObject.height + 2 * flyoutInset);
+    CGFloat top = MIN(NSMaxY(screen), MAX(NSMinY(screen) + firstCard, NSMaxY(anchor) + flyoutInset));
+    CGFloat h = MIN(top - NSMinY(screen), NSHeight(_canvas.frame));
     CGFloat x = NSMinX(parent.frame) - _width - 2;
     if (x < NSMinX(screen))
         x = NSMaxX(parent.frame) + 2;
     x = MAX(NSMinX(screen), MIN(x, NSMaxX(screen) - _width));
-    CGFloat y = MAX(NSMinY(screen), MIN(NSMaxY(anchor) - h, NSMaxY(screen) - h));
-    NSRect frame = NSMakeRect(x, y, _width, h);
+    NSRect frame = NSMakeRect(x, top - h, _width, h);
     BOOL moved = !NSEqualRects(frame, _panel.frame);
     BOOL opening = !_panel.visible || _panel.parentWindow != parent;
     if (moved)

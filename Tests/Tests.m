@@ -130,6 +130,23 @@ static NSWindow *menuChild(NSWindow *parent) {
     return nil;
 }
 
+static int checkAlignment(NSView *source, NSRect row, NSWindow *flyout) {
+    NSRect anchor = [source.window convertRectToScreen:[source convertRect:row toView:nil]];
+    NSView *detail = [(NSScrollView *)flyout.contentView documentView];
+    NSView *first;
+    if (@available(macOS 26, *))
+        first = firstSubviewOfClass(detail, NSGlassEffectView.class);
+    else
+        first = firstSubviewOfClass(detail, NSVisualEffectView.class);
+    CHECK(first != nil);
+    NSRect card = [flyout convertRectToScreen:[first convertRect:first.bounds toView:nil]];
+    NSRect screen = source.window.screen.visibleFrame;
+    CHECK(NSContainsRect(screen, flyout.frame));
+    CGFloat expected = MIN(NSMaxY(screen) - 8, MAX(NSMaxY(anchor), NSMinY(screen) + NSHeight(card) + 8));
+    CHECK(fabs(expected - NSMaxY(card)) <= .5);
+    return 0;
+}
+
 static int checkBackdrop(MenuBackdrop *backdrop, NSWindow *menu) {
     CHECK(backdrop.visible && backdrop.ignoresMouseEvents && !backdrop.hasShadow);
     CHECK(!backdrop.opaque && backdrop.backgroundColor.alphaComponent == 0);
@@ -172,6 +189,7 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
                                      backing:NSBackingStoreBuffered
                                        defer:NO];
     parent.contentViewController = dashboard;
+    parent.releasedWhenClosed = NO;
     [dashboard sizeForScreen:NSScreen.mainScreen];
     Details *d = [Details new];
     d.accessories = @{@"Left" : @74, @"Case" : @100, @"Right" : @72};
@@ -180,11 +198,20 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
               battery:battery
               history:[NSData dataWithBytes:&sample length:sizeof(sample)]
               details:d];
+    NSRect visible = NSScreen.mainScreen.visibleFrame;
+    [parent setFrameTopLeftPoint:NSMakePoint(NSMaxX(visible) - NSWidth(parent.frame), NSMaxY(visible))];
     [parent orderBack:nil];
     MenuBackdrop *background = [MenuBackdrop new];
     [background showBehindWindow:parent];
+    [background makeKeyWindow];
+    CHECK(background.keyWindow && !parent.keyWindow);
     CHECK(checkBackdrop(background, parent) == 0);
-    NSView *canvas = [(NSScrollView *)dashboard.view documentView];
+    MenuCanvas *canvas = [(NSScrollView *)dashboard.view documentView];
+    CHECK(canvas.highlightedSection == NSNotFound);
+    if (@available(macOS 26, *)) {
+        NSGlassEffectView *glass = (NSGlassEffectView *)firstSubviewOfClass(canvas, NSGlassEffectView.class);
+        CHECK(glass && glass.style == NSGlassEffectViewStyleClear && !glass.tintColor);
+    }
     NSArray *controls = canvas.accessibilityChildren;
     for (Section section = Network; section < Launchers; section++) {
         if (section == Memory || section == GPU) {
@@ -200,6 +227,7 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
                                              clickCount:0
                                                pressure:0];
             [canvas mouseMoved:move];
+            CHECK(canvas.highlightedSection == (NSUInteger)section);
             NSWindow *hovered = menuChild(parent);
             CHECK(hovered.visible);
             CHECK(NSWidth(hovered.frame) == (section == Memory ? 270 : 272));
@@ -208,6 +236,10 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         NSWindow *flyout = menuChild(parent);
         CHECK(flyout.visible && !flyout.hasShadow && parent.childWindows.count == 2);
         [flyout.contentView layoutSubtreeIfNeeded];
+        CHECK(!flyout.keyWindow && !parent.keyWindow);
+        CHECK(canvas.highlightedSection == (NSUInteger)section);
+        NSRect row = [controls[section] accessibilityFrameInParentSpace];
+        CHECK(checkAlignment(canvas, row, flyout) == 0);
         CHECK(checkBackdrop(background, parent) == 0);
         NSView *detail = [(NSScrollView *)flyout.contentView documentView];
         CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) >= 170);
@@ -228,6 +260,8 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
             // Opening either level must finish in the input event, without a dwell timer.
             NSWindow *chart = menuChild(flyout);
             CHECK(chart.visible && !chart.hasShadow && parent.childWindows.count == 2);
+            CHECK(checkAlignment(detail, [detail.accessibilityChildren.firstObject accessibilityFrameInParentSpace],
+                                 chart) == 0);
             CHECK(checkBackdrop(background, parent) == 0);
             NSView *graph = [(NSScrollView *)chart.contentView documentView];
             NSPopUpButton *selector = (NSPopUpButton *)firstSubviewOfClass(graph, NSPopUpButton.class);
@@ -240,8 +274,15 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         }
     }
     [dashboard dismissFlyouts];
+    CHECK(canvas.highlightedSection == NSNotFound);
     CHECK(parent.childWindows.count == 1 && background.visible);
     CHECK(checkBackdrop(background, parent) == 0);
+    NSEvent *escape = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+                                      timestamp:NSProcessInfo.processInfo.systemUptime
+                                   windowNumber:background.windowNumber context:nil characters:@"\e"
+                    charactersIgnoringModifiers:@"\e" isARepeat:NO keyCode:53];
+    [NSApp sendEvent:escape];
+    CHECK(!parent.visible);
     [background dismiss];
     CHECK(parent.childWindows.count == 0);
     [parent orderOut:nil];

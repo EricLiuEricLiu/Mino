@@ -3,18 +3,6 @@
 #import "Dashboard.h"
 #import "MenuSurface.h"
 
-@interface MenuPanel : NSPanel
-@end
-@implementation MenuPanel
-- (BOOL)canBecomeKeyWindow {
-    return YES;
-}
-- (void)cancelOperation:(id)sender {
-    (void)sender;
-    [self close];
-}
-@end
-
 @interface StatsMenu : NSObject <NSApplicationDelegate, NSWindowDelegate>
 - (void)powerChanged;
 @end
@@ -32,7 +20,7 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
     BOOL _displaySleeping;
     BOOL _systemSleeping;
     NSMutableData *_history;
-    MenuPanel *_panel;
+    NSPanel *_panel;
     MenuBackdrop *_backdrop;
     id _outsideClick;
     Dashboard *_dashboard;
@@ -188,7 +176,7 @@ static BOOL needsSectionSample(Section s) {
         if (app->_panel.visible)
             [app scheduleSectionSample];
     };
-    _panel = [[MenuPanel alloc]
+    _panel = [[NSPanel alloc]
         initWithContentRect:NSMakeRect(0, 0, 301, 200)
                   styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                     backing:NSBackingStoreBuffered
@@ -203,9 +191,10 @@ static BOOL needsSectionSample(Section s) {
     _panel.contentViewController = _dashboard;
     [_dashboard sizeForScreen:_item.button.window.screen ?: NSScreen.mainScreen];
     [self updateDashboard];
-    [_panel makeKeyAndOrderFront:nil];
+    [_panel orderFront:nil];
     _backdrop = [MenuBackdrop new];
     [_backdrop showBehindWindow:_panel];
+    [_backdrop makeKeyWindow];
     [_item.button highlight:YES];
     __weak StatsMenu *weakSelf = self;
     _outsideClick =
