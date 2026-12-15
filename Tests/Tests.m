@@ -50,6 +50,15 @@ static int checkHistory(void) {
     History *history = [[History alloc] initWithArchiveAtURL:url];
     [history add:@"CPU" first:10 second:2 time:t];
     [history add:@"CPU" first:30 second:6 time:t + 1];
+    SystemSample sample = {.cpu = -1,
+                           .hasSwap = YES,
+                           .swapUsed = 3,
+                           .swapTotal = 4,
+                           .hasDisk = YES,
+                           .readRate = 2300000,
+                           .writeRate = 41000};
+    [history recordSystem:sample battery:(BatterySample){.percent = 85, .externalPower = YES} at:t];
+    [history add:temperatureSeries(@"Battery") first:35 second:0 time:t];
     [history checkpoint:YES];
     History *reopened = [[History alloc] initWithArchiveAtURL:url];
     [NSFileManager.defaultManager removeItemAtURL:url error:nil];
@@ -58,6 +67,15 @@ static int checkHistory(void) {
         const GraphPoint *p = data.bytes;
         NSUInteger n = data.length / sizeof(GraphPoint);
         CHECK(n > 1 && p[n - 1].first == 20 && p[n - 1].second == 4 && isnan(p[n - 2].first));
+        for (NSArray *entry in @[
+                 @[ @"Battery", @85, @0 ], @[ @"Battery Temperature", @35, @0 ], @[ @"Swap", @75, @0 ],
+                 @[ @"Disk Activity", @2300000, @41000 ]
+             ]) {
+            NSData *saved = [reopened points:entry[0] range:index time:t + 1];
+            const GraphPoint *points = saved.bytes;
+            CHECK(points[n - 1].first == [entry[1] doubleValue] &&
+                  points[n - 1].second == [entry[2] doubleValue]);
+        }
     }
     NSData *empty = [reopened points:@"CPU" range:0 time:t + 4000];
     const GraphPoint *points = empty.bytes;
@@ -142,6 +160,11 @@ static int checkAlignment(NSView *source, NSRect row, NSWindow *flyout) {
     NSRect card = [flyout convertRectToScreen:[first convertRect:first.bounds toView:nil]];
     NSRect screen = source.window.screen.visibleFrame;
     CHECK(NSContainsRect(screen, flyout.frame));
+    NSRect parent = NSInsetRect(source.window.frame, 8, 0);
+    CGFloat room = MAX(NSMinX(parent) - NSMinX(screen), NSMaxX(screen) - NSMaxX(parent));
+    CGFloat gap = MAX(NSMinX(parent) - NSMaxX(card), NSMinX(card) - NSMaxX(parent));
+    if (room >= NSWidth(flyout.frame))
+        CHECK(fabs(gap - 8) <= .5);
     CGFloat expected = MIN(NSMaxY(screen) - 8, MAX(NSMaxY(anchor), NSMinY(screen) + NSHeight(card) + 8));
     CHECK(fabs(expected - NSMaxY(card)) <= .5);
     return 0;
@@ -159,7 +182,7 @@ static int checkBackdrop(MenuBackdrop *backdrop, NSWindow *menu) {
     NSRect visible = menu.screen.visibleFrame;
     for (NSWindow *panel = menu; panel; panel = menuChild(panel)) {
         bounds = NSUnionRect(bounds, panel.frame);
-        // Include every row gap and the two-point channel between adjacent windows.
+        // Include the row gaps and the overlapping margins between columns.
         NSRect area = NSIntersectionRect(NSInsetRect(panel.frame, -2, 0), visible);
         for (CGFloat y = NSMinY(area) + .5; y < NSMaxY(area); y += 3)
             for (int i = 0; i <= 2; i++) {
@@ -180,6 +203,30 @@ static int checkBackdrop(MenuBackdrop *backdrop, NSWindow *menu) {
     return 0;
 }
 
+static NSString *panelText(NSView *canvas) {
+    NSMutableArray *labels = [NSMutableArray array];
+    for (id item in canvas.accessibilityChildren) {
+        NSString *label = [item accessibilityLabel];
+        if (label)
+            [labels addObject:label];
+    }
+    return [labels componentsJoinedByString:@"\n"];
+}
+
+static NSView *hoverPanel(NSView *canvas, CGFloat x, CGFloat y) {
+    NSPoint point = [canvas convertPoint:NSMakePoint(x, y) toView:nil];
+    [canvas mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                          location:point
+                                     modifierFlags:0
+                                         timestamp:NSProcessInfo.processInfo.systemUptime
+                                      windowNumber:canvas.window.windowNumber
+                                           context:nil
+                                       eventNumber:0
+                                        clickCount:0
+                                          pressure:0]];
+    return [(NSScrollView *)menuChild(canvas.window).contentView documentView];
+}
+
 static int checkFlyouts(SystemSample sample, BatterySample battery) {
     Dashboard *dashboard = [Dashboard new];
     dashboard.archive = [History new];
@@ -193,6 +240,39 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     [dashboard sizeForScreen:NSScreen.mainScreen];
     Details *d = [Details new];
     d.accessories = @{@"Left" : @74, @"Case" : @100, @"Right" : @72};
+    d.batteryHealth = @85;
+    d.energyMode = @"Automatic";
+    d.batteryCondition = @"Normal";
+    d.power = @{
+        @"AdapterDetails" : @{@"Watts" : @65},
+        @"CycleCount" : @411,
+        @"BatteryData" :
+            @{@"DesignCapacity" : @6249, @"FullChargeCapacity" : @5088, @"NominalChargeCapacity" : @5240}
+    };
+    d.network = @{
+        @"interfaces" : @[ @{
+            @"name" : @"Wi-Fi",
+            @"bsd" : @"en0",
+            @"wifi" : @{@"rssi" : @-53, @"noise" : @-90, @"mode" : @"802.11ax"},
+            @"v4" : @{@"SubnetMasks" : @[ @"255.255.255.0" ]}
+        } ],
+        @"publicAddresses" : @[ @"192.0.2.1", @"2001:db8::1" ]
+    };
+    MountedDisk *volume = [MountedDisk new];
+    volume.path = @"/Volumes/Media";
+    volume.capacity = 2000000000;
+    volume.freeBytes = 500000000;
+    d.networkDisks = @[ volume ];
+    d.ssdHealth = 94;
+    d.capacity = 994662584320;
+    d.dataUsed = 915110000000;
+    d.available = 64507671084;
+    d.rawFree = 44562513920;
+    CHECK(d.purgeableBytes == 19945157164 && d.usedBytes == 895164842836);
+    CHECK(lround(100.0 * d.usedBytes / d.capacity) == 90);
+    sample.hasSwap = YES;
+    sample.swapUsed = 3ULL << 30;
+    sample.swapTotal = 4ULL << 30;
     sample.memory = 100;
     [dashboard update:sample
               battery:battery
@@ -243,8 +323,40 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         CHECK(checkBackdrop(background, parent) == 0);
         NSView *detail = [(NSScrollView *)flyout.contentView documentView];
         CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) >= 170);
-        if (section == Memory)
+        NSString *summary = panelText(detail);
+        if (section == Memory) {
             CHECK(checkMemoryRing(detail) == 0);
+            CHECK([summary containsString:@"3.0 GB of 4.0 GB"]);
+            for (id item in detail.accessibilityChildren)
+                if ([[item accessibilityLabel] hasPrefix:@"Swap"]) {
+                    CGFloat y = NSMidY([item accessibilityFrameInParentSpace]);
+                    CHECK([panelText(hoverPanel(detail, 42, y)) containsString:@"Swap"]);
+                }
+        }
+        if (section == Battery || section == Accessories) {
+            CHECK([summary containsString:@"Automatic"] &&
+                  [summary containsString:@"Using Significant Energy"]);
+            CHECK([summary containsString:@"85%"]);
+            NSString *health = panelText(hoverPanel(detail, 45, 55));
+            CHECK([health containsString:@"65 W"] && [health containsString:@"Normal"]);
+            CHECK([health
+                containsString:[NSNumberFormatter localizedStringFromNumber:@5088
+                                                                numberStyle:NSNumberFormatterDecimalStyle]]);
+            CHECK([panelText(hoverPanel(detail, 45, 161)) containsString:@"Battery"]);
+        }
+        if (section == Disk) {
+            CHECK([summary containsString:@"Network Disks"] && [summary containsString:@"Media"]);
+            NSString *storage = panelText(hoverPanel(detail, 50, 25));
+            CHECK([storage containsString:@"94%"] && [storage containsString:@"895.2 GB"]);
+            CHECK([storage containsString:@"64.5 GB"]);
+            CHECK([panelText(hoverPanel(detail, 50, 85)) containsString:@"1.5 GB"]);
+            CHECK([panelText(hoverPanel(detail, 50, 142)) containsString:@"Disk Activity"]);
+        }
+        if (section == Network || section == Ping) {
+            CHECK([summary containsString:@"192.0.2.1"] && [summary containsString:@"2001:db8::1"]);
+            NSString *wifi = panelText(hoverPanel(detail, 38, 179));
+            CHECK([wifi containsString:@"37 dB"] && [wifi containsString:@"255.255.255.0"]);
+        }
         if (section == CPU) {
             NSPoint point = [detail convertPoint:NSMakePoint(50, 40) toView:nil];
             NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
@@ -275,6 +387,12 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     }
     [dashboard dismissFlyouts];
     CHECK(canvas.highlightedSection == NSNotFound);
+    [parent setFrameTopLeftPoint:NSMakePoint(NSMinX(visible), NSMaxY(visible))];
+    CHECK([controls[Network] accessibilityPerformPress]);
+    NSWindow *right = menuChild(parent);
+    CHECK(NSMinX(right.frame) > NSMinX(parent.frame));
+    CHECK(checkAlignment(canvas, [controls[Network] accessibilityFrameInParentSpace], right) == 0);
+    [dashboard dismissFlyouts];
     CHECK(parent.childWindows.count == 1 && background.visible);
     CHECK(checkBackdrop(background, parent) == 0);
     NSEvent *escape = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
@@ -314,6 +432,11 @@ int main(void) {
         CHECK([readout.fields[1] isEqual:@"0 KB/s"]);
         CHECK([readout.fields[5] isEqual:@"AC"]);
         CHECK(readout.image.size.width >= referenceWidth);
+        battery.percent = 100;
+        CHECK([[[[Readout alloc] initWithSystem:sample battery:battery] fields][5] isEqual:@"Full"]);
+        CHECK([batteryStatus(battery) isEqual:@"Charged"]);
+        CHECK([memorySize(36.0 * 1073741824) isEqual:@"36.0 GB"]);
+        CHECK([elapsedDescription(195720) isEqual:@"2 days, 6 hours"]);
 
         battery.charging = YES;
         sample.gpu = -1;
@@ -323,19 +446,27 @@ int main(void) {
         Sampler *sampler = [Sampler new];
         SystemSample first = [sampler sample];
         CHECK(first.cpu == -1 && first.upload == -1 && first.download == -1);
-        usleep(250000);
-        SystemSample second = [sampler sample];
+        CHECK(isnan(first.readRate) && isnan(first.writeRate));
+        // Wait up to one normal sample interval for the host CPU tick counters to advance.
+        SystemSample second = first;
+        for (int attempt = 0; attempt < 12 && second.cpu == -1; attempt++) {
+            usleep(250000);
+            second = [sampler sample];
+        }
         CHECK(second.cpu >= 0 && second.cpu <= 100);
         CHECK(second.memory >= 0 && second.memory <= 100);
         CHECK(second.upload >= 0 && second.download >= 0);
         CHECK(second.gpu >= -1 && second.gpu <= 100);
+        if (first.hasDisk && second.hasDisk)
+            CHECK(second.readRate >= 0 && second.writeRate >= 0);
+        CHECK(!second.hasSwap || second.swapTotal >= second.swapUsed);
         [sampler resetIntervals];
-        CHECK([sampler sample].cpu == -1);
+        SystemSample reset = [sampler sample];
+        CHECK(reset.cpu == -1 && isnan(reset.readRate) && isnan(reset.writeRate));
         CHECK(checkHistory() == 0);
         CHECK(checkScrollFade() == 0);
         CHECK(checkFlyouts(second, battery) == 0);
-        NSLog(
-            @"Passed readout, live sampling, sleep baselines, saved history, and flyout navigation checks.");
+        NSLog(@"Passed readout, sampling, sleep reset, history, storage, battery, network, and flyout checks.");
     }
     return 0;
 }

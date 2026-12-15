@@ -1,26 +1,70 @@
 #import "Details.h"
 #import "NetworkDetails.h"
+#import <AppKit/AppKit.h>
 #import <IOKit/IOCFPlugIn.h>
 #import <IOKit/storage/nvme/NVMeSMARTLibExternal.h>
 #import <IOKit/ps/IOPowerSources.h>
 #import <Metal/Metal.h>
 #import <IOKit/IOKitLib.h>
-#import <IOKit/IOBSD.h>
+#import <sys/mount.h>
 #import <libproc.h>
 #import <mach/mach.h>
 #import <mach/mach_time.h>
 #import <sys/sysctl.h>
 #import <sys/attr.h>
 
+@interface ProcessRow ()
+@property uint64_t totalIO;
+@end
+
 @implementation ProcessRow
+- (double)diskRate {
+    return self.readRate + self.writeRate;
+}
+@end
+@implementation MountedDisk
 @end
 @implementation Details
+- (uint64_t)purgeableBytes {
+    return self.available - MIN(self.rawFree, self.available);
+}
+- (uint64_t)usedBytes {
+    if (self.dataUsed)
+        return self.dataUsed - MIN(self.dataUsed, self.purgeableBytes);
+    return self.capacity - MIN(self.capacity, self.available);
+}
 @end
+
+// Use the kernel's cached mount data. An unreachable file server must never stall the sampler.
+static NSArray<MountedDisk *> *networkDisks(void) {
+    struct statfs *mounts = NULL;
+    int count = getmntinfo_r_np(&mounts, MNT_NOWAIT);
+    NSMutableArray *volumes = [NSMutableArray array];
+    for (int i = 0; i < count; i++) {
+        struct statfs fs = mounts[i];
+        if ((fs.f_flags & (MNT_LOCAL | MNT_DONTBROWSE)) || !fs.f_blocks || !fs.f_bsize)
+            continue;
+        NSString *path = [NSString stringWithUTF8String:fs.f_mntonname];
+        if (![path.stringByDeletingLastPathComponent isEqual:@"/Volumes"] ||
+            [path.lastPathComponent hasPrefix:@"."])
+            continue;
+        MountedDisk *disk = [MountedDisk new];
+        disk.path = path;
+        disk.capacity = fs.f_blocks * (uint64_t)fs.f_bsize;
+        disk.freeBytes = MIN(fs.f_bavail, fs.f_blocks) * (uint64_t)fs.f_bsize;
+        [volumes addObject:disk];
+    }
+    free(mounts);
+    return volumes;
+}
 
 // Prefix of the XNU coalition_resource_usage ABI. The kernel copies up to the caller's size.
 typedef struct {
     uint64_t tasksStarted, tasksExited, timeNonempty, cpu, interruptWakeups, idleWakeups;
-    uint64_t bytesRead, bytesWritten, gpu;
+    uint64_t bytesRead, bytesWritten, gpu, billedCPU, servicedCPU, energy;
+    uint64_t logicalIO[8], billedEnergy, servicedEnergy, performanceTime, qosCount, qos[7];
+    uint64_t instructions, cycles, metadataWrites, pmWrites, pInstructions, pCycles, conclave;
+    uint64_t neuralTime, neuralEnergy, footprint, gpuEnergy;
 } CoalitionUsage;
 extern int coalition_info_resource_usage(uint64_t coalition, void *usage, size_t size);
 typedef struct {
@@ -77,16 +121,35 @@ static NSString *latency(void) {
     return [NSString stringWithFormat:@"%.0fms", [[output substringFromIndex:NSMaxRange(range)] doubleValue]];
 }
 
-static NSString *batteryCondition(void) {
+static NSDictionary *batteryHealth(void) {
     NSData *report =
         runTool(@"/usr/sbin/system_profiler", @[ @"SPPowerDataType", @"-json", @"-timeout", @"3" ]);
     NSDictionary *json = report ? [NSJSONSerialization JSONObjectWithData:report options:0 error:nil] : nil;
     for (NSDictionary *item in json[@"SPPowerDataType"]) {
-        NSString *state = item[@"sppower_battery_health_info"][@"sppower_battery_health"];
-        if (state)
-            return [state isEqual:@"Good"] ? @"Normal" : state;
+        NSDictionary *health = item[@"sppower_battery_health_info"];
+        if (health)
+            return health;
     }
     return nil;
+}
+
+static NSString *energyMode(void) {
+    NSData *report = runTool(@"/usr/bin/pmset", @[ @"-g" ]);
+    NSString *text = [[NSString alloc] initWithData:report encoding:NSUTF8StringEncoding];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        NSString *entry = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if ([entry hasPrefix:@"powermode "]) {
+            switch ([[entry substringFromIndex:9] integerValue]) {
+            case 0:
+                return @"Automatic";
+            case 1:
+                return @"Low Power";
+            case 2:
+                return @"High Power";
+            }
+        }
+    }
+    return NSProcessInfo.processInfo.lowPowerModeEnabled ? @"Low Power" : nil;
 }
 
 // Slow external queries populate a small shared cache. Reading the cache never waits for a process.
@@ -96,7 +159,8 @@ static NSString *batteryCondition(void) {
 @end
 @implementation PeripheralReadings {
     NSDictionary *_levels;
-    NSString *_ping, *_condition;
+    NSString *_ping, *_condition, *_mode;
+    NSNumber *_maximumCapacity;
     NSTimeInterval _nextBluetooth, _nextPing, _nextHealth;
 }
 + (instancetype)shared {
@@ -114,6 +178,8 @@ static NSString *batteryCondition(void) {
         details.accessories = _levels;
         details.latency = _ping;
         details.batteryCondition = _condition;
+        details.batteryHealth = _maximumCapacity;
+        details.energyMode = _mode;
         if (now >= _nextBluetooth) {
             _nextBluetooth = now + 60;
             dispatch_async(queue, ^{
@@ -133,11 +199,16 @@ static NSString *batteryCondition(void) {
             });
         }
         if (health && now >= _nextHealth) {
-            _nextHealth = now + 300;
+            _nextHealth = now + 60;
             dispatch_async(queue, ^{
-                NSString *condition = batteryCondition();
+                NSDictionary *values = batteryHealth();
+                NSString *condition = values[@"sppower_battery_health"];
+                NSString *capacity = values[@"sppower_battery_health_maximum_capacity"];
+                NSString *mode = energyMode();
                 @synchronized(self) {
-                    self->_condition = condition;
+                    self->_condition = [condition isEqual:@"Good"] ? @"Normal" : condition;
+                    self->_maximumCapacity = capacity.intValue > 0 ? @(capacity.intValue) : nil;
+                    self->_mode = mode;
                 }
             });
         }
@@ -145,14 +216,14 @@ static NSString *batteryCondition(void) {
 }
 @end
 
-static NSString *uptimeString(NSTimeInterval boot) {
-    if (boot <= 0)
+NSString *elapsedDescription(NSTimeInterval seconds) {
+    if (!isfinite(seconds) || seconds < 0)
         return @"—";
-    NSInteger minutes = (time(NULL) - boot) / 60;
+    NSInteger minutes = seconds / 60;
     NSMutableArray *parts = [NSMutableArray array];
     NSInteger amounts[] = {minutes / 1440, minutes / 60 % 24, minutes % 60};
     NSArray *units = @[ @"day", @"hour", @"minute" ];
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 3 && parts.count < 2; ++i) {
         if (amounts[i] || (!parts.count && i == 2))
             [parts addObject:[NSString stringWithFormat:@"%ld %@%@", (long)amounts[i], units[i],
                                                         amounts[i] == 1 ? @"" : @"s"]];
@@ -191,12 +262,10 @@ static void diskHealth(Details *d) {
     Hardware *_hardware;
     uint64_t _gpuBudget;
     NSMutableDictionary<NSNumber *, NSData *> *_times;
-    uint64_t _lastTime, _lastRead, _lastWrite;
-    BOOL _hasDisk, _hasPages;
-    NSTimeInterval _diskTime;
+    uint64_t _lastTime;
+    BOOL _hasPages;
     uint64_t _previousPageIns, _previousPageOuts;
     NetworkDetails *_network;
-    io_registry_entry_t _diskDriver;
     Details *_last;
     mach_port_t _host;
 }
@@ -207,32 +276,25 @@ static void diskHealth(Details *d) {
         _host = mach_host_self();
         _gpuBudget = MTLCreateSystemDefaultDevice().recommendedMaxWorkingSetSize;
         _times = [NSMutableDictionary dictionary];
-        io_registry_entry_t child = IOServiceGetMatchingService(
-            kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, "disk0"));
-        while (child && !IOObjectConformsTo(child, "IOBlockStorageDriver")) {
-            io_registry_entry_t parent = IO_OBJECT_NULL;
-            IORegistryEntryGetParentEntry(child, kIOServicePlane, &parent);
-            IOObjectRelease(child);
-            child = parent;
-        }
-        _diskDriver = child;
     }
     return self;
 }
 
 - (void)dealloc {
     mach_port_deallocate(mach_task_self(), _host);
-    if (_diskDriver)
-        IOObjectRelease(_diskDriver);
 }
 
-- (void)readProcesses:(Details *)d {
+- (void)readProcesses:(Details *)d section:(Section)section {
     int capacity = proc_listallpids(NULL, 0) + 128;
     NSMutableData *storage = [NSMutableData dataWithLength:(NSUInteger)capacity * sizeof(pid_t)];
     pid_t *pids = storage.mutableBytes;
     int count = MIN(capacity, proc_listallpids(pids, (int)storage.length));
     uint64_t now = mach_absolute_time();
     double elapsedTicks = now - _lastTime;
+    NSUInteger cores = MAX(1, NSProcessInfo.processInfo.activeProcessorCount);
+    BOOL useCoalitionFootprint = NO;
+    if (@available(macOS 26, *))
+        useCoalitionFootprint = YES;
     mach_timebase_info_data_t timebase;
     mach_timebase_info(&timebase);
     double elapsedNanos = elapsedTicks * timebase.numer / timebase.denom;
@@ -251,34 +313,86 @@ static void diskHealth(Details *d) {
             groups[key] = row;
         }
         row.pid = MIN(row.pid, pid);
-        struct rusage_info_v3 info;
-        if (proc_pid_rusage(pid, RUSAGE_INFO_V3, (rusage_info_t *)&info) == 0)
-            row.bytes += info.ri_phys_footprint;
+        if (!useCoalitionFootprint) {
+            struct rusage_info_v3 info;
+            if (proc_pid_rusage(pid, RUSAGE_INFO_V3, (rusage_info_t *)&info) == 0)
+                row.bytes += info.ri_phys_footprint;
+        }
     }
     NSMutableDictionary *next = [NSMutableDictionary dictionaryWithCapacity:groups.count];
+    double cpuWatts = 0, neuralWatts = 0;
     for (NSNumber *key in groups) {
         CoalitionUsage current = {0}, previous = {0};
         if (coalition_info_resource_usage(key.unsignedLongLongValue, &current, sizeof(current)))
             continue;
         next[key] = [NSData dataWithBytes:&current length:sizeof(current)];
+        ProcessRow *row = groups[key];
+        row.totalIO = current.bytesRead + current.bytesWritten;
+        if (current.footprint)
+            row.bytes = current.footprint;
         NSData *baseline = _times[key];
         if (!baseline || elapsedTicks <= 0)
             continue;
         [baseline getBytes:&previous length:sizeof(previous)];
-        ProcessRow *row = groups[key];
-        row.cpu = 100.0 * (current.cpu - MIN(previous.cpu, current.cpu)) / elapsedTicks;
+        row.cpu = 100.0 * (current.cpu - MIN(previous.cpu, current.cpu)) / elapsedTicks / cores;
+        row.readRate = (current.bytesRead - MIN(previous.bytesRead, current.bytesRead)) * 1e9 / elapsedNanos;
+        row.writeRate =
+            (current.bytesWritten - MIN(previous.bytesWritten, current.bytesWritten)) * 1e9 / elapsedNanos;
+        double cpu = (current.energy - MIN(previous.energy, current.energy)) / elapsedNanos;
+        double neural =
+            (current.neuralEnergy - MIN(previous.neuralEnergy, current.neuralEnergy)) / elapsedNanos;
+        double gpu = (current.gpuEnergy - MIN(previous.gpuEnergy, current.gpuEnergy)) / elapsedNanos;
+        row.watts = cpu + neural + gpu;
+        cpuWatts += cpu;
+        neuralWatts += neural;
         row.gpu = 100.0 * (current.gpu - MIN(previous.gpu, current.gpu)) / elapsedNanos;
     }
     _times = next;
     _lastTime = now;
+    // Some macOS builds return zero for CPU and ANE energy between IOReport updates.
+    if (section == Sensors || section == Battery) {
+        NSMutableDictionary *watts = [d.watts mutableCopy];
+        if (cpuWatts > 0 && ![watts[@"CPU"] doubleValue])
+            watts[@"CPU"] = @(cpuWatts);
+        if (neuralWatts > 0 && ![watts[@"Neural Engine"] doubleValue])
+            watts[@"Neural Engine"] = @(neuralWatts);
+        d.watts = watts;
+    }
     NSArray *rows = groups.allValues;
-    for (NSString *metric in @[ @"cpu", @"gpu", @"bytes" ]) {
-        NSArray *sorted = [rows sortedArrayUsingDescriptors:@[ [NSSortDescriptor sortDescriptorWithKey:metric
-                                                                                             ascending:NO] ]];
+    NSMutableArray *metrics = [@[ @"cpu", @"gpu", @"bytes" ] mutableCopy];
+    if (section == Battery)
+        [metrics addObject:@"watts"];
+    if (section == Disk)
+        [metrics addObject:@"diskRate"];
+    for (NSString *metric in metrics) {
+        BOOL disk = [metric isEqual:@"diskRate"];
+        NSMutableArray *sort = [NSMutableArray arrayWithObject:
+            [NSSortDescriptor sortDescriptorWithKey:metric ascending:NO]];
+        // During idle intervals keep real disk users in the list, with dashes in both rate columns.
+        if (disk)
+            [sort addObject:[NSSortDescriptor sortDescriptorWithKey:@"totalIO" ascending:NO]];
+        NSArray *sorted = [rows sortedArrayUsingDescriptors:sort];
+        if ([metric isEqual:@"watts"]) {
+            NSMutableArray *apps = [NSMutableArray array];
+            for (ProcessRow *row in sorted) {
+                if (row.watts < .1 || apps.count == 3)
+                    break;
+                NSRunningApplication *app =
+                    [NSRunningApplication runningApplicationWithProcessIdentifier:row.pid];
+                if (app && app.activationPolicy == NSApplicationActivationPolicyRegular && app.localizedName) {
+                    row.name = app.localizedName;
+                    [apps addObject:row];
+                }
+            }
+            d.energyApps = apps;
+        }
         NSMutableArray *leaders = [NSMutableArray array];
         for (ProcessRow *row in sorted) {
-            if ([[row valueForKey:metric] doubleValue] <= 0 || leaders.count == 5)
+            double value = [[row valueForKey:metric] doubleValue];
+            if ((value <= 0 && !(disk && row.totalIO)) || ([metric isEqual:@"gpu"] && value < .05) || leaders.count == 5)
                 break;
+            if (row.pid == 1)
+                row.name = @"macOS";
             if (!row.name) {
                 char name[PROC_PIDPATHINFO_MAXSIZE] = {0};
                 proc_name(row.pid, name, sizeof(name));
@@ -298,6 +412,10 @@ static void diskHealth(Details *d) {
             d.processes = leaders;
         else if ([metric isEqual:@"gpu"])
             d.gpuProcesses = leaders;
+        else if ([metric isEqual:@"watts"])
+            d.energyProcesses = leaders;
+        else if ([metric isEqual:@"diskRate"])
+            d.diskProcesses = leaders;
         else
             d.memoryProcesses = leaders;
     }
@@ -322,15 +440,21 @@ static void diskHealth(Details *d) {
         d.watts = [_hardware powerReadings];
         d.busVoltage = [_hardware busVoltage];
     }
-    if (section == Disk)
+    d.networkDisks = _last.networkDisks;
+    d.diskProcesses = _last.diskProcesses;
+    d.energyProcesses = _last.energyProcesses;
+    d.energyApps = _last.energyApps;
+    if (section == Disk) {
         diskHealth(d);
+        d.networkDisks = networkDisks();
+    }
     if (section == Network) {
         if (!_network)
             _network = [NetworkDetails new];
         [_network update:d];
     }
     d.gpuBudget = _gpuBudget;
-    [self readProcesses:d];
+    [self readProcesses:d section:section];
     NSURL *root = [NSURL fileURLWithPath:@"/"];
     NSDictionary *volume = [root resourceValuesForKeys:@[
         NSURLVolumeNameKey, NSURLVolumeTotalCapacityKey, NSURLVolumeAvailableCapacityKey,
@@ -348,24 +472,8 @@ static void diskHealth(Details *d) {
     d.rawFree = [volume[NSURLVolumeAvailableCapacityKey] unsignedLongLongValue];
     d.diskName = volume[NSURLVolumeNameKey] ?: @"Macintosh HD";
     d.capacity = [volume[NSURLVolumeTotalCapacityKey] unsignedLongLongValue];
-    d.available = [volume[NSURLVolumeAvailableCapacityForImportantUsageKey] unsignedLongLongValue];
-    NSDictionary *io =
-        _diskDriver
-            ? CFBridgingRelease(IORegistryEntryCreateCFProperty(_diskDriver, CFSTR("Statistics"), NULL, 0))
-            : nil;
-    d.readBytes = [io[@"Bytes (Read)"] unsignedLongLongValue];
-    d.writtenBytes = [io[@"Bytes (Write)"] unsignedLongLongValue];
-    d.reading = _hasDisk && d.readBytes > _lastRead;
-    d.writing = _hasDisk && d.writtenBytes > _lastWrite;
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    double elapsed = now - _diskTime;
-    d.diskReadRate = _hasDisk && elapsed > 0 ? (d.readBytes - MIN(_lastRead, d.readBytes)) / elapsed : NAN;
-    d.diskWriteRate =
-        _hasDisk && elapsed > 0 ? (d.writtenBytes - MIN(_lastWrite, d.writtenBytes)) / elapsed : NAN;
-    _diskTime = now;
-    _lastRead = d.readBytes;
-    _lastWrite = d.writtenBytes;
-    _hasDisk = io != nil;
+    d.available =
+        MAX(d.rawFree, [volume[NSURLVolumeAvailableCapacityForImportantUsageKey] unsignedLongLongValue]);
     double averages[3];
     d.load = getloadavg(averages, 3) == 3
                  ? [NSString stringWithFormat:@"%.2f %.2f %.2f", averages[0], averages[1], averages[2]]
@@ -374,17 +482,12 @@ static void diskHealth(Details *d) {
     size_t bootSize = sizeof(boot);
     if (sysctlbyname("kern.boottime", &boot, &bootSize, NULL, 0) == 0)
         d.boot = boot.tv_sec;
-    d.uptime = uptimeString(d.boot);
+    d.uptime = d.boot > 0 ? elapsedDescription(time(NULL) - d.boot) : @"—";
     d.awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
-    {
-        struct xsw_usage swap = {0};
-        size_t length = sizeof(swap);
-        if (sysctlbyname("vm.swapusage", &swap, &length, NULL, 0) == 0)
-            d.swap = swap.xsu_used;
-    }
     vm_statistics64_data_t vm = {0};
     mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
     if (host_statistics64(_host, HOST_VM_INFO64, (host_info64_t)&vm, &count) == KERN_SUCCESS) {
+        d.hasPaging = _hasPages;
         d.pageIns = _hasPages ? (vm.pageins - _previousPageIns) * vm_kernel_page_size : 0;
         d.pageOuts = _hasPages ? (vm.pageouts - _previousPageOuts) * vm_kernel_page_size : 0;
         _previousPageIns = vm.pageins;

@@ -1,9 +1,11 @@
 #import "Flyout.h"
+#import "Readout.h"
 #import "MenuDrawing.h"
 #import "MenuSurface.h"
 #import <SystemConfiguration/SystemConfiguration.h>
 
 static const CGFloat flyoutInset = 8;
+static const CGFloat columnGap = 8;
 
 static NSString *units(double value, NSString *unit, int digits) {
     return isfinite(value) ? [NSString stringWithFormat:@"%.*f%@", digits, value, unit] : @"—";
@@ -19,9 +21,30 @@ static NSString *bytes(double n) {
         return units(n / 1e6, @" MB", 1);
     return units(n / 1e3, @" KB", 0);
 }
-static NSString *rate(double n) {
-    return isfinite(n) && n >= 0 ? [bytes(n) stringByAppendingString:@"/s"] : @"—";
+static NSString *electrical(double value, NSString *unit) {
+    if (!isfinite(value))
+        return @"—";
+    if (fabs(value) >= .0005 && fabs(value) < 1 && ![unit isEqual:@"V"])
+        return units(value * 1000, [@" m" stringByAppendingString:unit], 0);
+    if (fabs(value) < .0005)
+        value = 0;
+    return units(value, [@" " stringByAppendingString:unit], lround(value * 10) % 10 ? 1 : 0);
 }
+
+static NSString *capacityLabel(NSNumber *capacity) {
+    if (!capacity)
+        return @"—";
+    NSString *value = [NSNumberFormatter localizedStringFromNumber:capacity
+                                                       numberStyle:NSNumberFormatterDecimalStyle];
+    return [value stringByAppendingString:@" mAh"];
+}
+
+static NSString *traffic(double n, BOOL disk) {
+    if (disk && n < 1)
+        return @"–";
+    return n >= 1e6 ? units(n / 1e6, @" M", 1) : units(n / 1000, @" k", 0);
+}
+
 static NSString *duration(double s) {
     if (s < 0 || !isfinite(s))
         return @"—";
@@ -77,9 +100,23 @@ static NSArray *colored(NSString *name, NSString *value, NSColor *color) {
     return metric(name, value, color, nil);
 }
 
-typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utilities, Disconnect, UptimeCard };
+typedef NS_ENUM(NSInteger, Kind) {
+    List,
+    Primary,
+    Cores,
+    Storage,
+    Chart,
+    Utilities,
+    Disconnect,
+    UptimeCard,
+    BatteryRings,
+    ChargeHistory,
+    DiskActivity
+};
 @interface Card : NSObject
 @property Kind kind;
+@property(strong) MountedDisk *volume;
+@property double progress;
 @property Section section;
 @property CGFloat height;
 @property(copy) NSString *title, *value, *target;
@@ -209,10 +246,11 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
             [elements addObject:_disconnect];
         } else if (c.kind == Utilities) {
             footer = YES;
-            NSArray *names = @[
-                @"Activity Monitor", @"Console", @"Terminal",
-                [_page isEqual:@"Network"] ? @"Network Settings" : @"System Information", @"Stats Menu"
-            ];
+            NSString *utility = [_page isEqual:@"Network"]   ? @"Network Settings"
+                                : [_page isEqual:@"Battery"] ? @"Battery Settings"
+                                : [_page isEqual:@"Disk"]    ? @"Disk Utility"
+                                                             : @"System Information";
+            NSArray *names = @[ @"Activity Monitor", @"Console", @"Terminal", utility, @"Stats Menu" ];
             if (!_buttons)
                 _buttons = [NSMutableArray array];
             for (NSUInteger i = 0; i < names.count; i++) {
@@ -231,10 +269,11 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                     b.identifier = name;
                     b.toolTip = name;
                     b.accessibilityLabel = name;
-                    if ([name isEqual:@"Stats Menu"] || [name isEqual:@"Network Settings"])
+                    if ([name isEqual:@"Stats Menu"] || [name hasSuffix:@" Settings"])
                         b.image = [NSImage
                             imageWithSystemSymbolName:[name isEqual:@"Stats Menu"] ? @"chart.bar.xaxis"
-                                                                                   : @"network"
+                                                      : [name isEqual:@"Battery Settings"] ? @"battery.100"
+                                                                                           : @"network"
                              accessibilityDescription:name];
                     else
                         b.image = [NSWorkspace.sharedWorkspace
@@ -266,8 +305,23 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
             [elements addObject:_range];
         }
         NSMutableArray *phrases = [NSMutableArray arrayWithObject:c.title ?: _page];
+        if (c.kind == BatteryRings) {
+            BatterySample battery = self.owner.battery;
+            [phrases addObject:battery.percent >= 0 ? units(battery.percent, @"%", 0) : @"—"];
+            [phrases addObject:@"Health"];
+            [phrases
+                addObject:_details.batteryHealth ? units(_details.batteryHealth.doubleValue, @"%", 0) : @"—"];
+        } else if (c.kind == Storage) {
+            double free = c.volume ? c.volume.freeBytes : _details.available;
+            double used = c.volume ? c.volume.capacity - c.volume.freeBytes : _details.usedBytes;
+            [phrases addObject:[NSString stringWithFormat:@"Used %@, Free %@", bytes(used), bytes(free)]];
+        } else if (c.kind == DiskActivity) {
+            [phrases addObject:@"Disk Activity"];
+        }
+        if (c.value.length)
+            [phrases addObject:c.value];
         for (NSArray *r in c.rows)
-            [phrases addObject:[NSString stringWithFormat:@"%@ %@", r[0], r[1]]];
+            [phrases addObject:[NSString stringWithFormat:@"%@ %@ %@", r[0], r[1], r.count > 4 ? r[4] : @""]];
         NSAccessibilityElement *el =
             [NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityGroupRole
                                                            frame:NSZeroRect
@@ -286,45 +340,136 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     self.accessibilityChildren = elements;
     [self setFrameSize:NSMakeSize(w, y + 1)];
 }
+static void progressBar(NSRect frame, double fraction) {
+    [[NSColor.labelColor colorWithAlphaComponent:.13] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:frame xRadius:2 yRadius:2] fill];
+    if (fraction > 0) {
+        frame.size.width *= MIN(1, fraction);
+        [primarySeries() setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:frame xRadius:2 yRadius:2] fill];
+    }
+}
+
+- (void)drawBatteryRingsAt:(CGFloat)y width:(CGFloat)w {
+    BatterySample battery = self.owner.battery;
+    double levels[] = {battery.percent, _details.batteryHealth ? _details.batteryHealth.doubleValue : -1};
+    for (int i = 0; i < 2; i++) {
+        CGFloat x = 16 + (i + .5) * (w - 32) / 2;
+        ring(x, y + 56, 45, 6, 0, 1, NSColor.quaternaryLabelColor);
+        ring(x, y + 56, 45, 6, 0, levels[i] / 100, i ? secondarySeries() : primarySeries());
+        NSString *value = levels[i] >= 0 ? units(levels[i], @"%", 0) : @"—";
+        label(value, NSMakeRect(x - 43, y + 35, 86, 32), 24, NSColor.labelColor, NSTextAlignmentCenter);
+        label(i ? @"HEALTH" : @"BATTERY", NSMakeRect(x - 43, y + 66, 86, 16), 10.5, menuSecondaryLabel(),
+              NSTextAlignmentCenter);
+        if (!i && battery.externalPower) {
+            NSImage *plug =
+                [NSImage imageWithSystemSymbolName:battery.charging ? @"bolt.fill" : @"powerplug.fill"
+                          accessibilityDescription:nil];
+            drawMenuIcon(plug, NSMakeRect(x - 8, y + 21, 16, 12));
+        }
+    }
+}
+
+- (void)drawCharge:(NSData *)data inRect:(NSRect)rect {
+    const GraphPoint *points = data.bytes;
+    NSUInteger n = data.length / sizeof(GraphPoint);
+    CGFloat step = NSWidth(rect) / MAX(1, n), bottom = NSMaxY(rect) - 13;
+    NSInteger start = -1;
+    for (NSUInteger i = 0; i <= n; i++) {
+        BOOL valid = i < n && isfinite(points[i].first);
+        BOOL plugged = valid && points[i].first > points[i].second;
+        CGFloat x = NSMinX(rect) + step * i;
+        if (plugged && start < 0)
+            start = i;
+        if (!plugged && start >= 0) {
+            CGFloat left = NSMinX(rect) + step * start;
+            NSRect stripe = NSMakeRect(left, bottom + 4, x - left, 8);
+            progressBar(stripe, 1);
+            if (NSWidth(stripe) > 21)
+                drawMenuIcon([NSImage imageWithSystemSymbolName:@"bolt.fill" accessibilityDescription:nil],
+                             NSMakeRect(NSMidX(stripe) - 6, bottom + 2, 12, 12));
+            start = -1;
+        }
+        if (!valid)
+            continue;
+        CGFloat height = (NSHeight(rect) - 13) * (points[i].first + points[i].second) / 100;
+        [(plugged ? primarySeries() : secondarySeries()) setFill];
+        NSRectFill(NSMakeRect(x, bottom - height, MAX(.5, step - .65), height));
+    }
+}
+
 - (void)drawChart:(Card *)c y:(CGFloat)y width:(CGFloat)w {
-    NSString *key = c.title;
-    BOOL mirrored = [key isEqual:@"Network"] || [key isEqual:@"Disk Activity"];
-    NSData *data = [_history points:key range:_rangeIndex time:NSDate.date.timeIntervalSince1970];
+    BOOL shortDisk = c.kind == DiskActivity;
+    BOOL disk = shortDisk || [c.title isEqual:@"Disk Activity"];
+    BOOL mirrored = disk || [c.title isEqual:@"Network"];
+    BOOL compact = c.kind == ChargeHistory;
+    NSString *key = compact ? @"Battery" : c.title;
+    NSData *data;
+    if (shortDisk) {
+        NSData *samples = self.owner.shortHistory;
+        const SystemSample *items = samples.bytes;
+        NSUInteger count = samples.length / sizeof(SystemSample);
+        NSMutableData *rates = [NSMutableData dataWithLength:89 * sizeof(GraphPoint)];
+        GraphPoint *bars = rates.mutableBytes;
+        for (NSInteger i = 0; i < 89; i++) {
+            NSInteger index = (NSInteger)count - 89 + i;
+            bars[i] = index >= 0 && items[index].hasDisk
+                          ? (GraphPoint){items[index].readRate, items[index].writeRate}
+                          : (GraphPoint){NAN, NAN};
+        }
+        data = rates;
+    } else {
+        data = [_history points:key range:compact ? 2 : _rangeIndex time:NSDate.date.timeIntervalSince1970];
+    }
+    if ([key isEqual:@"Battery"]) {
+        CGFloat inset = compact ? 8 : 30;
+        [self drawCharge:data inRect:NSMakeRect(16, y + inset, w - 32, c.height - inset - 8)];
+        return;
+    }
     const GraphPoint *points = data.bytes;
     NSInteger n = data.length / sizeof(GraphPoint);
-    BOOL percent = [@[ @"CPU", @"GPU", @"Memory", @"Memory Pressure", @"Battery" ] containsObject:key] ||
+    BOOL percent = [@[ @"CPU", @"GPU", @"Memory", @"Memory Pressure", @"Swap" ] containsObject:key] ||
                    [key hasPrefix:@"Core "];
-    double peak = percent ? 100 : 1;
-    for (int i = 0; i < n; i++) {
-        if (isfinite(points[i].first))
-            peak = fmax(peak, mirrored ? fmax(points[i].first, points[i].second)
-                                       : points[i].first + points[i].second);
-    }
-    CGFloat top = y + 27, height = c.height - 40 - (mirrored ? 16 : 0), step = (w - 32) / MAX(1, n);
-    for (int i = 0; i < n; i++) {
+    double peak = percent ? 100 : -1, secondPeak = -1;
+    for (NSInteger i = 0; i < n; i++) {
         if (!isfinite(points[i].first))
             continue;
-        CGFloat x = 16 + i * step, a = points[i].first / peak * height / (mirrored ? 2 : 1),
-                b = points[i].second / peak * height / (mirrored ? 2 : 1);
-        CGFloat base = top + height / (mirrored ? 2 : 1);
+        peak = fmax(peak, mirrored ? points[i].first : points[i].first + points[i].second);
+        secondPeak = fmax(secondPeak, points[i].second);
+    }
+    CGFloat top = y + (shortDisk ? 45 : 27), height = y + c.height - top - (mirrored ? 26 : 13);
+    CGFloat step = (w - 32) / MAX(1, n), scale = height / (mirrored ? 2 : 1);
+    for (NSInteger i = 0; i < n; i++) {
+        if (!isfinite(points[i].first))
+            continue;
+        CGFloat x = 16 + i * step, a = points[i].first / fmax(1, peak) * scale;
+        CGFloat b = points[i].second / fmax(1, mirrored ? secondPeak : peak) * scale;
+        CGFloat base = top + scale;
         [(mirrored ? secondarySeries() : primarySeries()) setFill];
         NSRectFill(NSMakeRect(x, base - a, MAX(1, step - .5), a));
         [(mirrored ? primarySeries() : secondarySeries()) setFill];
         NSRectFill(NSMakeRect(x, mirrored ? base : base - a - b, MAX(1, step - .5), b));
     }
     if (mirrored) {
-        BOOL disk = [key isEqual:@"Disk Activity"];
-        CGFloat yy = y + c.height - 20;
-        circle(20, yy + 7, 4, secondarySeries());
-        circle(w / 2 + 9, yy + 7, 4, primarySeries());
-        NSString *one = disk ? @"Read" : @"Upload", *two = disk ? @"Write" : @"Download";
-        label(one, NSMakeRect(29, yy, w / 2 - 40, 16), 11, NSColor.labelColor, NSTextAlignmentLeft);
-        label(two, NSMakeRect(w / 2 + 18, yy, w / 2 - 42, 16), 11, NSColor.labelColor, NSTextAlignmentLeft);
-        if (n) {
-            label(rate(points[n - 1].first), NSMakeRect(w / 2 - 98, yy, 90, 16), 11, NSColor.labelColor,
-                  NSTextAlignmentRight);
-            label(rate(points[n - 1].second), NSMakeRect(w - 109, yy, 93, 16), 11, NSColor.labelColor,
-                  NSTextAlignmentRight);
+        for (int i = 0; i < 2; i++) {
+            CGFloat column = (w - 32) / 2, x = 16 + i * column;
+            NSString *name = disk ? (i ? @"Write" : @"Read") : (i ? @"Download" : @"Upload");
+            NSColor *color = i ? primarySeries() : secondarySeries();
+            if (shortDisk) {
+                double rate = n ? (i ? points[n - 1].second : points[n - 1].first) : NAN;
+                label(transferRate(rate), NSMakeRect(x, y + 5, column, 24), 18, NSColor.labelColor,
+                      NSTextAlignmentCenter);
+                circle(x + column / 2 - 21, y + 33, 4, color);
+                label(name, NSMakeRect(x + column / 2 - 13, y + 25, 72, 18), 12, menuSecondaryLabel(),
+                      NSTextAlignmentLeft);
+            }
+            CGFloat yy = y + c.height - 20;
+            if (!shortDisk)
+                circle(x + 4, yy + 7, 4, color);
+            label(name, NSMakeRect(x + (shortDisk ? 0 : 12), yy, 75, 16), 11, NSColor.labelColor,
+                  NSTextAlignmentLeft);
+            label(transferRate(i ? secondPeak : peak), NSMakeRect(x + column - 83 - (i ? 0 : 10), yy, 83, 16),
+                  11, NSColor.labelColor, NSTextAlignmentRight);
         }
     }
 }
@@ -334,12 +479,15 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     Card *c = _cards[index];
     CGFloat y = NSMinY(rect), w = NSWidth(self.bounds);
     if (c.title) {
-        label(c.title.uppercaseString, NSMakeRect(16, y + 5, w - 36, 17), 12, primarySeries(),
+        NSString *title = [c.title isEqual:@"Memory Pressure"] ? @"Pressure" : c.title;
+        label(title.uppercaseString, NSMakeRect(16, y + 5, w - 36, 17), 12, primarySeries(),
               NSTextAlignmentLeft);
         label(c.value, NSMakeRect(w / 2, y + 5, w / 2 - 16, 17), 12, NSColor.labelColor,
               NSTextAlignmentRight);
     }
-    if (c.kind == Primary) {
+    if (c.kind == BatteryRings) {
+        [self drawBatteryRingsAt:y width:w];
+    } else if (c.kind == Primary) {
         if (self.owner.drawPrimary)
             self.owner.drawPrimary(c.section, rect);
         if (c.section == Network && c.rows.count) {
@@ -358,7 +506,17 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
             yy += 39;
         }
     } else if (c.kind == List) {
-        CGFloat yy = y + 5 + (c.title ? ([_page isEqual:@"Battery"] ? 16 : 18) : 0);
+        BOOL split = c.section == Disk || c.section == Network;
+        if (split) {
+            label(c.section == Disk ? @"R" : @"↑", NSMakeRect(w - 132, y + 5, 56, 17), 12, NSColor.labelColor,
+                  NSTextAlignmentRight);
+            label(c.section == Disk ? @"W" : @"↓", NSMakeRect(w - 72, y + 5, 56, 17), 12, NSColor.labelColor,
+                  NSTextAlignmentRight);
+        }
+        if (isfinite(c.progress))
+            progressBar(NSMakeRect(16, y + 24, w - 32, 8), c.progress);
+        NSUInteger volumeIndex = 0;
+        CGFloat yy = y + 5 + (c.title ? ([_page isEqual:@"Battery Details"] ? 16 : 18) : 0);
         for (NSArray *a in c.rows) {
             CGFloat x = 16;
             id icon = a.count > 2 ? a[2] : nil;
@@ -385,6 +543,17 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
             NSString *value = a[1];
             BOOL tempArc = [c.title isEqual:@"Temperature"];
             CGFloat right = w - 16 - (tempArc ? 16 : 0);
+            if (split && a.count > 4) {
+                label(a[4], NSMakeRect(right - 56, yy - 1, 56, 17), 12, NSColor.labelColor,
+                      NSTextAlignmentRight);
+                right -= 60;
+            }
+            if ([c.title isEqual:@"Network Disks"] && volumeIndex < _details.networkDisks.count) {
+                MountedDisk *v = _details.networkDisks[volumeIndex++];
+                if (v.capacity)
+                    progressBar(NSMakeRect(right - 80, yy + 3, 80, 8), 1 - (double)v.freeBytes / v.capacity);
+                right -= 88;
+            }
             if (tempArc) {
                 ring(w - 21, yy + 7, 5.5, 1.5, 0, 1, NSColor.quaternaryLabelColor);
                 if (![value isEqual:@"—"])
@@ -402,7 +571,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                   NSTextAlignmentLeft);
             label(value, NSMakeRect(right - vw, yy - 1, vw, 17), 12, NSColor.labelColor,
                   NSTextAlignmentRight);
-            yy += ([_page isEqual:@"Battery"] || [_page isEqual:@"Disk"]) ? 16 : 17;
+            yy += ([_page isEqual:@"Battery Details"] || [_page isEqual:@"Storage"]) ? 16 : 17;
         }
     } else if (c.kind == Cores) {
         NSArray *values = _details.cores;
@@ -428,8 +597,15 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                   NSMakeRect(w - 75, yy - 1, 59, 17), 12, NSColor.labelColor, NSTextAlignmentRight);
         }
     } else if (c.kind == Storage) {
-        double cap = _details.capacity, available = MIN(cap, _details.available),
-               free = MIN(available, _details.rawFree), purge = available - free, used = cap - available;
+        // The Free label includes reclaimable space, matching the dashboard's available capacity.
+        double cap = _details.capacity, free = _details.available;
+        double purge = _details.purgeableBytes, used = _details.usedBytes;
+        if (c.volume) {
+            cap = c.volume.capacity;
+            free = c.volume.freeBytes;
+            used = cap - free;
+            purge = 0;
+        }
         CGFloat x = w / 2, cy = y + 100, r = 82;
         ring(x, cy, r, 9, 0, 1, NSColor.quaternaryLabelColor);
         if (cap) {
@@ -440,7 +616,9 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                 *colors = @[ primarySeries(), secondarySeries(), NSColor.tertiaryLabelColor ];
         double sizes[] = {used, purge, free};
         for (int i = 0; i < 3; i++) {
-            CGFloat yy = cy - 56 + i * 39;
+            if (c.volume && i == 1)
+                continue;
+            CGFloat yy = c.volume ? cy - 36 + i * 19.5 : cy - 56 + i * 39;
             circle(x - 25, yy + 7, 3.6, colors[i]);
             label(names[i], NSMakeRect(x - 17, yy - 1, 75, 16), 12, NSColor.labelColor, NSTextAlignmentLeft);
             label(cap ? bytes(sizes[i]) : @"—", NSMakeRect(x - 50, yy + 14, 100, 17), 12, NSColor.labelColor,
@@ -453,7 +631,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                 [_icons setObject:finder forKey:@"Finder"];
         }
         drawMenuIcon(finder, NSMakeRect(16, y + 6, 16, 16));
-    } else if (c.kind == Chart)
+    } else if (c.kind == Chart || c.kind == DiskActivity || c.kind == ChargeHistory)
         [self drawChart:c y:y width:w];
 }
 @end
@@ -559,8 +737,13 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
             [self activate:@"Network Settings" sender:view];
         return;
     }
-    if ([target isEqual:@"Finder"]) {
-        [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:@"/"]];
+    if ([target hasPrefix:@"Finder/"]) {
+        [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:[target substringFromIndex:6]]];
+        return;
+    }
+    if ([target isEqual:@"Battery Settings"]) {
+        [NSWorkspace.sharedWorkspace
+            openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Battery-Settings.extension"]];
         return;
     }
     if ([target isEqual:@"Network Settings"]) {
@@ -574,6 +757,7 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
 - (Card *)card:(Kind)kind height:(CGFloat)height {
     Card *c = [Card new];
     c.kind = kind;
+    c.progress = NAN;
     c.height = height;
     c.section = NoSection;
     [_cards addObject:c];
@@ -581,9 +765,9 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
 }
 - (Card *)list:(NSString *)title rows:(NSArray *)rows {
     Card *c = [self card:List height:MAX(25, (title ? 25 : 8) + 17 * rows.count)];
-    if ([_page isEqual:@"Battery"])
+    if ([_page isEqual:@"Battery Details"])
         c.height = 23 + 16 * rows.count;
-    if ([_page isEqual:@"Disk"])
+    if ([_page isEqual:@"Storage"])
         c.height = 8 + 16 * rows.count;
     c.title = title;
     c.rows = rows;
@@ -597,15 +781,21 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
 - (void)processes:(NSArray<ProcessRow *> *)processes title:(NSString *)title section:(Section)s {
     NSMutableArray *rows = [NSMutableArray array];
     for (ProcessRow *p in processes) {
-        NSString *v = s == Memory ? bytes(p.bytes)
-                      : s == Network
-                          ? [NSString stringWithFormat:@"%@   %@", bytes(p.upload), bytes(p.download)]
-                          : units(s == GPU ? p.gpu : p.cpu, @"%", 1);
-        [rows addObject:@[ p.name ?: @"—", v, @(p.pid) ]];
+        if (s == Network || s == Disk) {
+            BOOL disk = s == Disk;
+            [rows addObject:@[
+                p.name ?: @"—", traffic(disk ? p.readRate : p.upload, disk), @(p.pid), @"",
+                traffic(disk ? p.writeRate : p.download, disk)
+            ]];
+        } else {
+            NSString *v = s == Memory    ? memorySize(p.bytes)
+                          : s == Battery ? units(p.watts, @" W", 2)
+                                         : processPercent(p.cpu);
+            [rows addObject:@[ p.name ?: @"—", v, @(p.pid) ]];
+        }
     }
     Card *c = [self list:title rows:rows.count ? rows : @[ row(@"—", nil) ]];
-    if (s == Network)
-        c.value = @"↑        ↓";
+    c.section = s;
 }
 - (void)cpu:(Details *)d {
     _width = 272;
@@ -624,28 +814,38 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     [self primary:Memory height:112 target:nil];
     [self list:nil
           rows:@[
-              colored(@"App", bytes(ram * a), primarySeries()),
-              colored(@"Wired", bytes(ram * b), secondarySeries()),
-              colored(@"Compressed", bytes(ram * c), tertiarySeries()),
-              colored(@"Free", bytes(ram * MAX(0, 1 - a - b - c)), NSColor.tertiaryLabelColor)
+              colored(@"App", memorySize(ram * a), primarySeries()),
+              colored(@"Wired", memorySize(ram * b), secondarySeries()),
+              colored(@"Compressed", memorySize(ram * c), tertiarySeries()),
+              colored(@"Free", memorySize(ram * MAX(0, 1 - a - b - c)), NSColor.tertiaryLabelColor)
           ]];
     [self processes:d.memoryProcesses title:@"Processes" section:Memory];
-    [self list:nil rows:@[ row(@"Page Ins", bytes(d.pageIns)), row(@"Page Outs", bytes(d.pageOuts)) ]];
-    [self list:@"Swap" rows:@[]].value = bytes(d.swap);
+    [self list:nil
+          rows:@[
+              row(@"Page Ins", d.hasPaging ? memorySize(d.pageIns) : nil),
+              row(@"Page Outs", d.hasPaging ? memorySize(d.pageOuts) : nil)
+          ]];
+    Card *swap = [self list:@"Swap" rows:@[]];
+    swap.target = @"history/Swap";
+    swap.value = _sample.hasSwap ? memorySize(_sample.swapUsed) : @"—";
+    if (_sample.swapTotal) {
+        swap.value = [swap.value stringByAppendingFormat:@" of %@", memorySize(_sample.swapTotal)];
+        swap.progress = (double)_sample.swapUsed / _sample.swapTotal;
+        swap.height = 40;
+    }
     [self card:Utilities height:33];
 }
 - (void)network:(Details *)d {
     _width = 301;
     [self primary:Network height:150 target:@"history/Network"];
-    double peakUp = 0, peakDown = 0;
-    NSData *history = [_canvas.history points:@"Network" range:0 time:NSDate.date.timeIntervalSince1970];
-    const GraphPoint *points = history.bytes;
-    for (NSUInteger i = 0; i < history.length / sizeof(GraphPoint); i++) {
-        peakUp = fmax(peakUp, points[i].first);
-        peakDown = fmax(peakDown, points[i].second);
+    double peakUp = -1, peakDown = -1;
+    const SystemSample *points = _shortHistory.bytes;
+    for (NSUInteger i = 0; i < _shortHistory.length / sizeof(SystemSample); i++) {
+        peakUp = fmax(peakUp, points[i].upload);
+        peakDown = fmax(peakDown, points[i].download);
     }
-    _cards.lastObject.rows = @[ row([@"Upload " stringByAppendingString:rate(peakUp)],
-                                    [@"Download " stringByAppendingString:rate(peakDown)]) ];
+    _cards.lastObject.rows = @[ row([@"Upload " stringByAppendingString:transferRate(peakUp)],
+                                    [@"Download " stringByAppendingString:transferRate(peakDown)]) ];
     for (NSDictionary *iface in d.network[@"interfaces"]) {
         NSString *bsd = iface[@"bsd"], *name = iface[@"name"];
         BOOL tunnel = [bsd hasPrefix:@"utun"];
@@ -653,13 +853,19 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
         NSNumber *since = iface[@"vpn"][@"ConnectTime"];
         if (since)
             time = duration(NSProcessInfo.processInfo.systemUptime - since.doubleValue);
-        [self
-            list:nil
-            rows:@[
-                @[ name, time, tunnel ? @"lock.fill" : @"wifi", [@"interface/" stringByAppendingString:bsd] ]
-            ]];
+        [self list:nil
+              rows:@[ @[
+                  name, time,
+                  tunnel                   ? @"lock.fill"
+                  : [iface[@"wifi"] count] ? @"wifi"
+                                           : @"network",
+                  [@"interface/" stringByAppendingString:bsd]
+              ] ]];
     }
-    [self list:@"Public IP Addresses" rows:@[ row(d.network[@"public"], @"") ]].value =
+    NSMutableArray *publicRows = [NSMutableArray array];
+    for (NSString *address in d.network[@"publicAddresses"])
+        [publicRows addObject:row(address, @"")];
+    [self list:@"Public IP Addresses" rows:publicRows.count ? publicRows : @[ row(@"—", @"") ]].value =
         flag(d.network[@"country"]);
     NSMutableArray *addresses = [NSMutableArray array];
     for (NSString *s in d.network[@"addresses"])
@@ -675,10 +881,35 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     for (NSDictionary *item in d.network[@"interfaces"])
         if ([item[@"bsd"] isEqual:bsd])
             iface = item;
-    [self list:@"Interface" rows:@[ row(@"BSD", bsd) ]];
+    NSDictionary *wifi = iface[@"wifi"];
+    BOOL tunnel = [bsd hasPrefix:@"utun"];
+    if (!tunnel)
+        _width = 310;
+    NSMutableArray *info = [NSMutableArray arrayWithObject:row(@"BSD", bsd)];
+    if (wifi[@"mac"])
+        [info addObject:row(@"MAC Address", wifi[@"mac"])];
+    [self list:@"Interface" rows:info];
+    if (wifi.count) {
+        double rssi = [wifi[@"rssi"] doubleValue], noise = [wifi[@"noise"] doubleValue];
+        [self list:@"Wi-Fi"
+              rows:@[
+                  row(@"Mode", wifi[@"mode"]),
+                  row(@"Transmit Rate", units([wifi[@"rate"] doubleValue], @" Mbps", 0)),
+                  row(@"RSSI", rssi ? units(rssi, @" dBm", 0) : nil),
+                  row(@"Noise", noise ? units(noise, @" dBm", 0) : nil),
+                  row(@"SNR", rssi && noise ? units(rssi - noise, @" dB", 0) : nil),
+                  row(@"Channel", wifi[@"channel"])
+              ]];
+    }
+    if (!tunnel && [iface[@"local"] count]) {
+        NSMutableArray *local = [NSMutableArray array];
+        for (NSString *ip in iface[@"local"])
+            [local addObject:row(ip, @"")];
+        [self list:@"IP Addresses" rows:local];
+    }
     for (NSString *key in @[ @"v4", @"v6" ]) {
         NSDictionary *ip = iface[key];
-        if (!ip)
+        if (!ip.count)
             continue;
         NSPredicate *filter =
             [NSPredicate predicateWithBlock:^BOOL(NSString *address, NSDictionary *bindings) {
@@ -686,16 +917,39 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                 return [address containsString:@":"] == [key isEqual:@"v6"];
             }];
         NSArray *dns = [iface[@"dns"][@"ServerAddresses"] filteredArrayUsingPredicate:filter];
-        [self list:[key isEqual:@"v4"] ? @"IPv4" : @"IPv6"
-              rows:@[ row(@"Router", ip[@"Router"]), row(@"DNS", [dns componentsJoinedByString:@", "]) ]];
+        NSMutableArray *rows = [NSMutableArray array];
+        if ([ip[@"SubnetMasks"] count])
+            [rows addObject:row(@"Subnet Mask", [ip[@"SubnetMasks"] firstObject])];
+        [rows addObject:row(@"Router", ip[@"Router"])];
+        [rows addObject:row(@"DNS", dns.firstObject)];
+        for (NSUInteger i = 1; i < dns.count; i++)
+            [rows addObject:row(@"", dns[i])];
+        [self list:[key isEqual:@"v4"] ? @"IPv4" : @"IPv6" rows:rows];
     }
-    if ([bsd hasPrefix:@"utun"] && [iface[@"serviceID"] length])
+    if (tunnel && [iface[@"serviceID"] length])
         [self card:Disconnect height:26].target =
             [@"disconnect/" stringByAppendingString:iface[@"serviceID"]];
 }
 - (void)battery:(Details *)d {
+    _width = 240;
+    [self card:BatteryRings height:112].target = @"Battery Details";
+    [self card:ChargeHistory height:80].target = @"history/Battery";
+    [self list:@"Energy Mode" rows:@[]].value = d.energyMode ?: @"—";
+    if (d.accessories.count)
+        [self primary:Accessories height:90 target:@"AirPods Pro"];
+    NSMutableArray *apps = [NSMutableArray array];
+    for (ProcessRow *p in d.energyApps)
+        [apps addObject:@[ p.name, @"", @(p.pid) ]];
+    [self list:@"Using Significant Energy" rows:apps.count ? apps : @[ row(@"—", @"") ]];
+    [self processes:d.energyProcesses title:@"Processes" section:Battery];
+    [self card:Utilities height:33];
+}
+- (void)batteryDetails:(Details *)d {
     _width = 225;
     NSDictionary *power = d.power, *data = power[@"BatteryData"];
+    NSNumber *adapter = power[@"AdapterDetails"][@"Watts"];
+    if (adapter)
+        [self list:@"Power Adapter" rows:@[ row(@"Power", units(adapter.doubleValue, @" W", 0)) ]];
     double volts = power[@"Voltage"] ? [power[@"Voltage"] doubleValue] / 1000 : NAN;
     double amps = power[@"Amperage"] ? [power[@"Amperage"] intValue] / 1000. : NAN;
     double temp = d.temperatures[@"Battery"]
@@ -703,18 +957,18 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                       : (power[@"Temperature"] ? [power[@"Temperature"] doubleValue] / 100 : NAN);
     [self list:@"Battery"
           rows:@[
-              row(@"Power", units(amps * volts, @" W", 1)), row(@"Amperage", units(amps, @" A", 1)),
-              row(@"Voltage", units(volts, @" V", 1)), row(@"Temperature", units(temp, @"°", 0))
+              row(@"Power", electrical(amps * volts, @"W")), row(@"Amperage", electrical(amps, @"A")),
+              row(@"Voltage", electrical(volts, @"V")), row(@"Temperature", units(temp, @"°", 0))
           ]]
         .target = @"history/Battery";
     NSNumber *design = data[@"DesignCapacity"] ?: power[@"DesignCapacity"],
-             *capacity = data[@"NominalChargeCapacity"] ?: power[@"AppleRawMaxCapacity"];
-    [self list:@"Health"
-          rows:@[
-              row(@"Cycles", [power[@"CycleCount"] stringValue]), row(@"Condition", d.batteryCondition),
-              row(@"Design Capacity", design ? units(design.doubleValue, @" mAh", 0) : nil),
-              row(@"Current Capacity", capacity ? units(capacity.doubleValue, @" mAh", 0) : nil)
-          ]];
+             *capacity = data[@"FullChargeCapacity"] ?: power[@"AppleRawMaxCapacity"] ?: data[@"NominalChargeCapacity"];
+    [self
+        list:@"Health"
+        rows:@[
+            row(@"Cycles", [power[@"CycleCount"] stringValue]), row(@"Condition", d.batteryCondition),
+            row(@"Design Capacity", capacityLabel(design)), row(@"Current Capacity", capacityLabel(capacity))
+        ]];
 }
 - (void)sensors:(Details *)d {
     _width = 301;
@@ -733,25 +987,25 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
         [rows
             addObject:metric(name,
                              units(d.temperatures[name] ? [d.temperatures[name] doubleValue] : NAN, @"°", 0),
-                             nil, [@"history/" stringByAppendingString:name])];
+                             nil, [@"history/" stringByAppendingString:temperatureSeries(name)])];
     }
     [self list:@"Temperature" rows:rows.count ? rows : @[ row(@"—", @"") ]].value = @"°C";
     double volts = d.power[@"Voltage"] ? [d.power[@"Voltage"] doubleValue] / 1000 : NAN;
     double amps = d.power[@"Amperage"] ? [d.power[@"Amperage"] intValue] / 1000. : NAN;
-    rows = [NSMutableArray arrayWithObject:row(@"Battery", units(volts * amps, @" W", 1))];
+    rows = [NSMutableArray arrayWithObject:row(@"Battery", electrical(volts * amps, @"W"))];
     for (NSString *name in @[ @"CPU", @"Display", @"Graphics", @"Neural Engine", @"Total Power" ]) {
         NSNumber *v = d.watts[name];
-        [rows addObject:metric(name, units(v ? v.doubleValue : NAN, @" W", 2), nil,
+        [rows addObject:metric(name, electrical(v ? v.doubleValue : NAN, @"W"), nil,
                                [@"history/Power – " stringByAppendingString:name])];
     }
     [self list:@"Power" rows:rows];
 
     [self list:@"Amperage"
           rows:@[
-              row(@"Battery", units(amps, @" A", 1)),
-              row(@"Power Bus Rail", units(d ? d.busVoltage : NAN, @" V", 1))
+              row(@"Battery", electrical(amps, @"A")),
+              row(@"Power Bus Rail", electrical(d ? d.busVoltage : NAN, @"V"))
           ]];
-    [self list:@"Voltage" rows:@[ row(@"Battery", units(volts, @" V", 1)) ]];
+    [self list:@"Voltage" rows:@[ row(@"Battery", electrical(volts, @"V")) ]];
     [self list:@"Frequency"
           rows:@[
               row(@"CPU Efficiency Cores", units(d ? d.efficiencyGHz : NAN, @" GHz", 2)),
@@ -770,8 +1024,11 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
         chart.title = key;
         if ([key isEqual:@"Disk Activity"])
             [self list:nil
-                  rows:@[ row([@"Data read   " stringByAppendingString:bytes(d.readBytes)],
-                              [@"Data written   " stringByAppendingString:bytes(d.writtenBytes)]) ]];
+                  rows:@[ row([@"Data read   "
+                                  stringByAppendingString:_sample.hasDisk ? bytes(_sample.readBytes) : @"—"],
+                              [@"Data written   " stringByAppendingString:_sample.hasDisk
+                                                                              ? bytes(_sample.writtenBytes)
+                                                                              : @"—"]) ]];
     } else if ([_page isEqual:@"CPU"] || [_page isEqual:@"GPU"])
         [self cpu:d];
     else if ([_page isEqual:@"Memory"])
@@ -782,18 +1039,44 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
         [self interface:d];
     else if ([_page isEqual:@"Battery"])
         [self battery:d];
+    else if ([_page isEqual:@"Battery Details"])
+        [self batteryDetails:d];
     else if ([_page isEqual:@"Sensors"])
         [self sensors:d];
     else if ([_page isEqual:@"Disk"]) {
+        _width = 301;
+        [self primary:Disk height:42 target:@"Storage"];
+        if (d.networkDisks.count) {
+            NSMutableArray *rows = [NSMutableArray array];
+            for (MountedDisk *volume in d.networkDisks)
+                [rows addObject:metric(volume.path.lastPathComponent, @"", nil,
+                                       [@"volume" stringByAppendingString:volume.path])];
+            [self list:@"Network Disks" rows:rows];
+        }
+        [self card:DiskActivity height:150].target = @"history/Disk Activity";
+        [self processes:d.diskProcesses title:@"Processes" section:Disk];
+        [self card:Utilities height:33];
+    } else if ([_page hasPrefix:@"volume/"]) {
         _width = 220;
-        [self card:Storage height:200].target = @"action/Finder";
+        for (MountedDisk *volume in d.networkDisks) {
+            if ([volume.path isEqual:[_page substringFromIndex:6]]) {
+                Card *storage = [self card:Storage height:200];
+                storage.volume = volume;
+                storage.target = [@"action/Finder" stringByAppendingString:volume.path];
+                return;
+            }
+        }
+        [self list:@"Network Disks" rows:@[ row(@"Disconnected", @"") ]];
+    } else if ([_page isEqual:@"Storage"]) {
+        _width = 220;
+        [self card:Storage height:200].target = @"action/Finder/";
         [self list:nil
               rows:@[
                   row(@"SSD Health", units(d ? d.ssdHealth : NAN, @"%", 0)),
                   row(@"Temperature", units(d ? d.ssdTemperature : NAN, @"°", 0))
               ]];
     } else if ([_page isEqual:@"Uptime"]) {
-        _width = 170;
+        _width = 195;
         NSString *boot =
             d.boot > 0
                 ? [NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:d.boot]
@@ -801,8 +1084,9 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
                                                  timeStyle:NSDateFormatterShortStyle]
                 : @"—";
         [self card:UptimeCard height:120].rows = @[
-            row(@"Powered On", boot), row(@"Awake", d ? duration(d.awake) : @"—"),
-            row(@"Sleeping", d.boot ? duration(NSDate.date.timeIntervalSince1970 - d.boot - d.awake) : @"—")
+            row(@"Powered On", boot), row(@"Awake", d ? elapsedDescription(d.awake) : @"—"),
+            row(@"Sleeping",
+                d.boot ? elapsedDescription(NSDate.date.timeIntervalSince1970 - d.boot - d.awake) : @"—")
         ];
     } else if ([_page isEqual:@"AirPods Pro"]) {
         [self primary:Accessories height:90 target:nil];
@@ -827,7 +1111,9 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     if (changed) {
         [_child dismiss];
         _pendingTarget = nil;
-        _canvas.rangeIndex = [page isEqual:@"history/Battery"] ? 2 : 0;
+        _canvas.rangeIndex = [page isEqual:@"history/Battery"]   ? 2
+                             : [page isEqual:@"history/Network"] ? 1
+                                                                 : 0;
     }
     _page = [page copy];
     _anchor = anchor;
@@ -844,9 +1130,11 @@ typedef NS_ENUM(NSInteger, Kind) { List, Primary, Cores, Storage, Chart, Utiliti
     CGFloat firstCard = MIN(NSHeight(screen), _cards.firstObject.height + 2 * flyoutInset);
     CGFloat top = MIN(NSMaxY(screen), MAX(NSMinY(screen) + firstCard, NSMaxY(anchor) + flyoutInset));
     CGFloat h = MIN(top - NSMinY(screen), NSHeight(_canvas.frame));
-    CGFloat x = NSMinX(parent.frame) - _width - 2;
+    // The two transparent window margins share the gap between glass edges.
+    CGFloat overlap = 2 * flyoutInset - columnGap;
+    CGFloat x = NSMinX(parent.frame) - _width + overlap;
     if (x < NSMinX(screen))
-        x = NSMaxX(parent.frame) + 2;
+        x = NSMaxX(parent.frame) - overlap;
     x = MAX(NSMinX(screen), MIN(x, NSMaxX(screen) - _width));
     NSRect frame = NSMakeRect(x, top - h, _width, h);
     BOOL moved = !NSEqualRects(frame, _panel.frame);

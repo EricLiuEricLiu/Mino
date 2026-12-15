@@ -32,6 +32,7 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
     dispatch_queue_t _worker;
     NSUInteger _session;
     BOOL _collecting;
+    BOOL _networkPrimed, _healthPrimed;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -129,8 +130,18 @@ static BOOL needsSectionSample(Section s) {
                 self->_detailsDate = NSDate.date.timeIntervalSinceReferenceDate;
                 [self recordDetails:details section:requested];
                 [self updateDashboard];
-                if (requested != self->_activeSection && needsSectionSample(self->_activeSection))
+                if (requested != self->_activeSection && needsSectionSample(self->_activeSection)) {
                     [self scheduleSectionSample];
+                } else if (!existing || (requested == Network && !self->_networkPrimed) ||
+                           (requested == Battery && !details.batteryHealth && !self->_healthPrimed)) {
+                    // A cold menu needs a second sample for rates and asynchronous device readings.
+                    self->_networkPrimed |= requested == Network;
+                    self->_healthPrimed |= requested == Battery;
+                    [self performSelector:@selector(collectDetails)
+                               withObject:nil
+                               afterDelay:.8
+                                  inModes:@[ NSRunLoopCommonModes ]];
+                }
             });
         }
     });
@@ -138,7 +149,6 @@ static BOOL needsSectionSample(Section s) {
 
 - (void)recordDetails:(Details *)d section:(Section)section {
     double t = NSDate.date.timeIntervalSince1970;
-    [_archive add:@"Disk Activity" first:d.diskReadRate second:d.diskWriteRate time:t];
     if ([d.latency hasSuffix:@"ms"])
         [_archive add:@"Ping" first:d.latency.doubleValue second:0 time:t];
     if (d.load.length && ![d.load isEqual:@"—"])
@@ -151,7 +161,7 @@ static BOOL needsSectionSample(Section s) {
     if (section != Sensors && section != Battery)
         return;
     for (NSString *key in d.temperatures)
-        [_archive add:key first:d.temperatures[key].doubleValue second:0 time:t];
+        [_archive add:temperatureSeries(key) first:d.temperatures[key].doubleValue second:0 time:t];
     for (NSString *key in d.watts)
         [_archive add:[@"Power – " stringByAppendingString:key]
                 first:d.watts[key].doubleValue
@@ -165,6 +175,7 @@ static BOOL needsSectionSample(Section s) {
     if (NSDate.date.timeIntervalSinceReferenceDate - _detailsDate > 10)
         _details = nil;
     _activeSection = NoSection;
+    _networkPrimed = _healthPrimed = NO;
     _dashboard = [Dashboard new];
     _dashboard.archive = _archive;
     __weak StatsMenu *owner = self;

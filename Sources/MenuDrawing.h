@@ -1,5 +1,9 @@
 #import <AppKit/AppKit.h>
 
+static inline NSString *processPercent(double percent) {
+    return [NSString stringWithFormat:lround(percent * 10) % 10 ? @"%.1f%%" : @"%.0f%%", percent];
+}
+
 static inline NSFont *menuFont(CGFloat size) {
     if (@available(macOS 26, *))
         return [NSFont systemFontOfSize:size weight:size <= 12 ? NSFontWeightSemibold : NSFontWeightMedium];

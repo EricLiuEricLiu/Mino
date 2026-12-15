@@ -262,7 +262,7 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     if (_canvas.highlightedSection == _index) {
-        [[NSColor colorWithWhite:1 alpha:.11] setFill];
+        [[NSColor colorWithWhite:1 alpha:.24] setFill];
         [[NSBezierPath bezierPathWithRoundedRect:self.bounds
                                         xRadius:sectionCornerRadius
                                         yRadius:sectionCornerRadius] fill];

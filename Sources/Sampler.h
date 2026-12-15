@@ -6,6 +6,9 @@ typedef struct {
     double user, kernel;                             // CPU breakdown, in percentage points.
     double appMemory, wiredMemory, compressedMemory; // Fractions of physical RAM.
     double gpuBytes;
+    uint64_t readBytes, writtenBytes, swapUsed, swapTotal;
+    double readRate, writeRate;
+    BOOL hasDisk, hasSwap;
 } SystemSample;
 
 typedef struct {

@@ -3,7 +3,7 @@ BINARY = $(APP)/Contents/MacOS/StatsMenu
 SOURCES = Sources/MenuSurface.m Sources/Sampler.m Sources/Readout.m Sources/Hardware.m Sources/NetworkDetails.m Sources/Details.m Sources/History.m Sources/Flyout.m Sources/Dashboard.m
 HEADERS = Sources/MenuSurface.h Sources/MenuDrawing.h Sources/Sampler.h Sources/Readout.h Sources/Hardware.h Sources/NetworkDetails.h Sources/Details.h Sources/History.h Sources/Flyout.h Sources/Dashboard.h
 FLAGS = -Os -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=13.0
-FRAMEWORKS = -framework QuartzCore -framework AppKit -framework IOKit -framework Metal -framework SystemConfiguration -lIOReport
+FRAMEWORKS = -framework QuartzCore -framework AppKit -framework IOKit -framework Metal -framework SystemConfiguration -framework CoreWLAN -lIOReport
 
 .PHONY: all run test
 all: build/.signed

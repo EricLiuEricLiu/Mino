@@ -1,5 +1,6 @@
 #import "Sampler.h"
 #import <IOKit/IOKitLib.h>
+#import <IOKit/IOBSD.h>
 #import <IOKit/ps/IOPowerSources.h>
 #import <IOKit/ps/IOPSKeys.h>
 #import <mach/mach.h>
@@ -18,6 +19,8 @@
     NSMutableData *_interfaces;
     NSDictionary<NSString *, NSData *> *_lastInterfaces;
     uint64_t _lastNetworkTime;
+    io_registry_entry_t _diskDriver;
+    uint64_t _lastDiskTime, _lastRead, _lastWrite;
 }
 
 - (instancetype)init {
@@ -25,17 +28,28 @@
         _host = mach_host_self();
         _physicalPages = NSProcessInfo.processInfo.physicalMemory / vm_kernel_page_size;
         _interfaces = [NSMutableData dataWithLength:sizeof(struct ifmibdata) * 64];
+        _diskDriver = IOServiceGetMatchingService(kIOMainPortDefault,
+                                                  IOBSDNameMatching(kIOMainPortDefault, 0, "disk0"));
+        while (_diskDriver && !IOObjectConformsTo(_diskDriver, "IOBlockStorageDriver")) {
+            io_registry_entry_t parent = IO_OBJECT_NULL;
+            IORegistryEntryGetParentEntry(_diskDriver, kIOServicePlane, &parent);
+            IOObjectRelease(_diskDriver);
+            _diskDriver = parent;
+        }
     }
     return self;
 }
 
 - (void)dealloc {
+    if (_diskDriver)
+        IOObjectRelease(_diskDriver);
     if (_gpu)
         IOObjectRelease(_gpu);
     mach_port_deallocate(mach_task_self(), _host);
 }
 
 - (void)resetIntervals {
+    _lastDiskTime = 0;
     _hasCPU = NO;
     _lastInterfaces = nil;
 }
@@ -149,12 +163,54 @@ typedef struct {
     _lastNetworkTime = now;
 }
 
+- (void)disk:(SystemSample *)sample {
+    struct xsw_usage swap = {0};
+    size_t length = sizeof(swap);
+    if (sysctlbyname("vm.swapusage", &swap, &length, NULL, 0) == 0) {
+        sample->hasSwap = YES;
+        sample->swapUsed = swap.xsu_used;
+        sample->swapTotal = swap.xsu_total;
+    }
+    if (!_diskDriver)
+        return;
+    NSDictionary *io =
+        CFBridgingRelease(IORegistryEntryCreateCFProperty(_diskDriver, CFSTR("Statistics"), NULL, 0));
+    if (!io[@"Bytes (Read)"] || !io[@"Bytes (Write)"]) {
+        _lastDiskTime = 0;
+        return;
+    }
+    sample->hasDisk = YES;
+    sample->readBytes = [io[@"Bytes (Read)"] unsignedLongLongValue];
+    sample->writtenBytes = [io[@"Bytes (Write)"] unsignedLongLongValue];
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (_lastDiskTime && now > _lastDiskTime) {
+        double elapsed = (now - _lastDiskTime) / 1e9;
+        if (sample->readBytes >= _lastRead)
+            sample->readRate = (sample->readBytes - _lastRead) / elapsed;
+        if (sample->writtenBytes >= _lastWrite)
+            sample->writeRate = (sample->writtenBytes - _lastWrite) / elapsed;
+    }
+    _lastDiskTime = now;
+    _lastRead = sample->readBytes;
+    _lastWrite = sample->writtenBytes;
+}
+
 - (SystemSample)sample {
-    SystemSample sample = {.upload = -1, .download = -1, .gpuBytes = -1, .user = -1, .kernel = -1};
+    SystemSample sample = {.upload = -1,
+                           .download = -1,
+                           .gpuBytes = -1,
+                           .user = -1,
+                           .kernel = -1,
+                           .readRate = NAN,
+                           .writeRate = NAN,
+                           .appMemory = NAN,
+                           .wiredMemory = NAN,
+                           .compressedMemory = NAN};
     sample.cpu = [self cpu:&sample];
     sample.gpu = [self gpu:&sample];
     sample.memory = [self memory:&sample];
     [self network:&sample];
+    [self disk:&sample];
     return sample;
 }
 @end

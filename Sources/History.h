@@ -1,5 +1,10 @@
 #import "Sampler.h"
 
+// Keep existing sensor history names, reserving "Battery" for state of charge.
+static inline NSString *temperatureSeries(NSString *sensor) {
+    return [sensor isEqual:@"Battery"] ? @"Battery Temperature" : sensor;
+}
+
 typedef struct {
     double first, second;
 } GraphPoint;

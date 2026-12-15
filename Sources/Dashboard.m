@@ -103,19 +103,21 @@ static void drawHistory(NSData *data, Section section, NSSize size) {
     CGFloat w = size.width, h = size.height;
     CGFloat columns = floor(w / 3);
     NSUInteger first = count > columns ? count - (NSUInteger)columns : 0;
-    double peak = 1;
+    double peakUp = 1, peakDown = 1;
     if (section == Network)
-        for (NSUInteger i = first; i < count; i++)
-            peak = fmax(peak, fmax(samples[i].upload, samples[i].download));
+        for (NSUInteger i = first; i < count; i++) {
+            peakUp = fmax(peakUp, samples[i].upload);
+            peakDown = fmax(peakDown, samples[i].download);
+        }
     for (NSUInteger i = first; i < count; i++) {
         SystemSample s = samples[i];
         CGFloat x = w - 3 * (count - i);
         if (section == Network) {
             [secondarySeries() setFill];
-            CGFloat up = fmax(0, s.upload) / peak * h / 2;
+            CGFloat up = fmax(0, s.upload) / peakUp * h / 2;
             NSRectFill(NSMakeRect(x, h / 2 - up, 2, up));
             [primarySeries() setFill];
-            NSRectFill(NSMakeRect(x, h / 2, 2, fmax(0, s.download) / peak * h / 2));
+            NSRectFill(NSMakeRect(x, h / 2, 2, fmax(0, s.download) / peakDown * h / 2));
         } else {
             double a = section == CPU ? s.user : section == GPU ? s.gpu : s.memory;
             CGFloat firstHeight = fmax(0, a) * h / 100;
@@ -131,8 +133,8 @@ static void drawHistory(NSData *data, Section section, NSSize size) {
 }
 static NSString *pageForSection(Section section) {
     NSArray *pages = @[
-        @"Network", @"history/Ping", @"CPU", @"GPU", @"Memory", @"Battery", @"Disk", @"Sensors",
-        @"history/Load", @"Uptime", @"AirPods Pro"
+        @"Network", @"Network", @"CPU", @"CPU", @"Memory", @"Battery", @"Disk", @"Sensors", @"CPU", @"CPU",
+        @"Battery"
     ];
     return pages[section];
 }
@@ -220,7 +222,7 @@ static NSString *pageForSection(Section section) {
         return @[
             @"GPU",
             [NSString stringWithFormat:@"Utilization %@\nMemory %@\nFrequency %@", self.fields[3],
-                                       storage(_sample.gpuBytes),
+                                       memorySize(_sample.gpuBytes),
                                        d && isfinite(d.hardware.gpuGHz)
                                            ? [NSString stringWithFormat:@"%.2f GHz", d.hardware.gpuGHz]
                                            : @"—"]
@@ -228,23 +230,24 @@ static NSString *pageForSection(Section section) {
     case Memory: {
         NSMutableString *lines = [NSMutableString
             stringWithFormat:@"App %@\nWired %@\nCompressed %@\nInstalled %@",
-                             storage(_sample.appMemory * ram), storage(_sample.wiredMemory * ram),
-                             storage(_sample.compressedMemory * ram), storage(ram)];
+                             memorySize(_sample.appMemory * ram), memorySize(_sample.wiredMemory * ram),
+                             memorySize(_sample.compressedMemory * ram), memorySize(ram)];
         for (ProcessRow *row in d.memoryProcesses)
-            [lines appendFormat:@"\n%@   %@", row.name, storage(row.bytes)];
+            [lines appendFormat:@"\n%@   %@", row.name, memorySize(row.bytes)];
         return @[ @"Memory", lines ];
     }
     case Battery:
         return @[
             @"Battery", [NSString stringWithFormat:@"%@   %@\nCycles %@\nVoltage %.2f V", self.fields[6],
-                                                   self.fields[5], d.power[@"CycleCount"] ?: @"—",
+                                                   batteryStatus(_battery), d.power[@"CycleCount"] ?: @"—",
                                                    [d.power[@"Voltage"] doubleValue] / 1000]
         ];
     case Disk:
         return @[
             @"Disk", [NSString stringWithFormat:@"%@ available of %@\nData read %@\nData written %@",
                                                 storage(d.available), storage(d.capacity),
-                                                storage(d.readBytes), storage(d.writtenBytes)]
+                                                _sample.hasDisk ? storage(_sample.readBytes) : @"—",
+                                                _sample.hasDisk ? storage(_sample.writtenBytes) : @"—"]
         ];
     case Sensors:
         return @[
@@ -398,11 +401,6 @@ static NSString *pageForSection(Section section) {
         return;
     }
     NSString *page = pageForSection(section);
-    NSRect rect = _rects[section].rectValue;
-    if (section == Battery && point.y >= NSMinY(rect) + 21)
-        page = @"history/Battery";
-    if (section == Disk && point.x > NSMaxX(rect) - 32)
-        page = @"history/Disk Activity";
     if (section == _hovered && [_target isEqual:page])
         return;
     _hovered = section;
@@ -430,13 +428,15 @@ static NSString *pageForSection(Section section) {
         };
     }
     NSRect anchor = [self.window convertRectToScreen:[self convertRect:_rects[section].rectValue toView:nil]];
+    _flyout.battery = _battery;
+    _flyout.shortHistory = _history;
     [_flyout presentPage:_target
                       at:anchor
                   parent:self.window
                  details:_details
                   sample:_sample
                  history:_archive];
-    [self report:section];
+    [self report:section == Accessories ? Battery : section == Ping ? Network : section];
 }
 - (void)graph:(BOOL)network inRect:(NSRect)rect {
     [NSGraphicsContext saveGraphicsState];
@@ -458,7 +458,7 @@ static NSString *pageForSection(Section section) {
     }
     CGFloat x = NSMinX(rect), y = NSMinY(rect);
     drawMenuIcon(icon, NSMakeRect(x, y, 15, 15));
-    NSString *value = [NSString stringWithFormat:@"%.1f%%", row.gpu];
+    NSString *value = processPercent(row.gpu);
     CGFloat valueWidth =
         ceil([value sizeWithAttributes:@{NSFontAttributeName : menuFont(12)}].width) + 1;
     text(row.name, NSMakeRect(x + 19, y - 1, NSWidth(rect) - 23 - valueWidth, 17), 12, NSColor.labelColor,
@@ -516,10 +516,7 @@ static NSString *pageForSection(Section section) {
         }
         break;
     case GPU: {
-        lineRow(@"GPU",
-                fmt(isfinite(h.fps) ? fmin(h.fps, self.window.screen.maximumFramesPerSecond ?: 120) : NAN,
-                    @" FPS"),
-                NSMakeRect(left, y + 5, w, 17));
+        lineRow(@"GPU", fmt(h.fps, @" FPS"), NSMakeRect(left, y + 5, w, 17));
         double memory = d.gpuBudget ? _sample.gpuBytes / d.gpuBudget : NAN;
         NSArray *values = @[
             _fields[3], fmt(100 * memory, @"%"), fmt(h.gpuTemperature, @"°"),
@@ -540,27 +537,19 @@ static NSString *pageForSection(Section section) {
               @"MEMORY", 26, _sample.appMemory, _sample.wiredMemory, _sample.compressedMemory);
         break;
     case Battery: {
-        NSString *time = [_fields[5] isEqual:@"AC"]
-                             ? @"Power adapter"
-                             : [NSString stringWithFormat:@"%@ %@", _fields[5],
-                                                          _battery.charging ? @"until full" : @"remaining"];
-        lineRow(@"BATTERY", time, NSMakeRect(left, y + 5, w, 17));
+        lineRow(@"BATTERY", batteryStatus(_battery), NSMakeRect(left, y + 5, w, 17));
         bar(NSMakeRect(left, y + 24, w, 8), _battery.percent / 100.0);
         break;
     }
     case Disk: {
-        double purgeable = MAX(0., (double)d.available - d.rawFree);
-        double used =
-            d.capacity ? (d.dataUsed ? MAX(0., d.dataUsed - purgeable) : (double)d.capacity - d.available) /
-                             d.capacity
-                       : NAN;
+        double used = d.capacity ? (double)d.usedBytes / d.capacity : NAN;
         gauge(left + 13, y + 21, 26, fmt(100 * used, @""), nil, 10, used, 0, 0);
         text(d.diskName ?: @"Macintosh HD", NSMakeRect(left + 32, y + 4, w - 52, 16), 12,
              menuSecondaryLabel(), NSTextAlignmentLeft);
         text(d.capacity ? [NSString stringWithFormat:@"%@ available", storage(d.available)] : @"—",
              NSMakeRect(left + 32, y + 21, w - 52, 16), 12, label, NSTextAlignmentLeft);
-        dot(right - 8, y + 9, [secondarySeries() colorWithAlphaComponent:d.reading ? 1 : .2]);
-        dot(right - 8, y + 26, [primarySeries() colorWithAlphaComponent:d.writing ? 1 : .2]);
+        dot(right - 8, y + 9, [secondarySeries() colorWithAlphaComponent:_sample.readRate > 0 ? 1 : .2]);
+        dot(right - 8, y + 26, [primarySeries() colorWithAlphaComponent:_sample.writeRate > 0 ? 1 : .2]);
         break;
     }
     case Sensors: {

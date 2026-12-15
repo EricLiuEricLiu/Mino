@@ -5,11 +5,23 @@ static NSString *percentage(int value) {
     return value < 0 ? @"—" : [NSString stringWithFormat:@"%d%%", value];
 }
 
-static NSString *rate(double bytes) {
+NSString *memorySize(double bytes) {
+    if (!isfinite(bytes) || bytes < 0)
+        return @"—";
+    if (bytes >= 1073741824)
+        return [NSString stringWithFormat:@"%.1f GB", bytes / 1073741824];
+    if (bytes >= 1048576)
+        return [NSString stringWithFormat:@"%.1f MB", bytes / 1048576];
+    return [NSString stringWithFormat:@"%.0f KB", bytes / 1024];
+}
+
+NSString *transferRate(double bytes) {
     if (bytes < 0 || !isfinite(bytes))
         return @"—";
     if (bytes < 1e6)
         return [NSString stringWithFormat:@"%.0f KB/s", floor(bytes / 1000)];
+    if (bytes >= 100e6 && bytes < 1e9)
+        return [NSString stringWithFormat:@"%.0f MB/s", bytes / 1e6];
     if (bytes < 1e9)
         return [NSString stringWithFormat:@"%.1f MB/s", bytes / 1e6];
     return [NSString stringWithFormat:@"%.1f GB/s", bytes / 1e9];
@@ -19,10 +31,21 @@ static NSString *batteryTime(BatterySample battery) {
     if (battery.percent < 0)
         return @"—";
     if (battery.externalPower && !battery.charging)
-        return @"AC";
+        return battery.percent == 100 ? @"Full" : @"AC";
     if (battery.minutes < 0)
         return @"—";
     return [NSString stringWithFormat:@"%d:%02d", battery.minutes / 60, battery.minutes % 60];
+}
+
+NSString *batteryStatus(BatterySample battery) {
+    if (battery.percent < 0)
+        return @"—";
+    if (battery.externalPower && !battery.charging)
+        return battery.percent == 100 ? @"Charged" : @"Power adapter";
+    if (battery.minutes < 0)
+        return battery.charging ? @"Charging" : @"Calculating…";
+    return [NSString
+        stringWithFormat:@"%@ %@", batteryTime(battery), battery.charging ? @"until full" : @"remaining"];
 }
 
 static NSDictionary *textStyle(CGFloat size) {
@@ -64,8 +87,9 @@ static void drawArrow(CGFloat center, BOOL up) {
 - (instancetype)initWithSystem:(SystemSample)system battery:(BatterySample)battery {
     if ((self = [super init])) {
         _fields = @[
-            rate(system.upload), rate(system.download), percentage(system.cpu), percentage(system.gpu),
-            percentage(system.memory), batteryTime(battery), percentage(battery.percent)
+            transferRate(system.upload), transferRate(system.download), percentage(system.cpu),
+            percentage(system.gpu), percentage(system.memory), batteryTime(battery),
+            percentage(battery.percent)
         ];
     }
     return self;

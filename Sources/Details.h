@@ -18,29 +18,39 @@ typedef NS_ENUM(NSInteger, Section) {
 @interface ProcessRow : NSObject
 @property pid_t pid;
 @property(copy) NSString *name;
-@property double cpu, gpu, upload, download;
+@property double cpu, gpu, upload, download, readRate, writeRate, watts;
 @property uint64_t bytes;
 @end
+
+@interface MountedDisk : NSObject
+@property(copy) NSString *path;
+@property uint64_t capacity, freeBytes;
+@end
+
+NSString *elapsedDescription(NSTimeInterval seconds);
 
 @interface Details : NSObject
 @property HardwareSample hardware;
 @property(copy) NSArray<ProcessRow *> *processes, *gpuProcesses, *memoryProcesses;
+@property(copy) NSArray<ProcessRow *> *diskProcesses, *energyProcesses, *energyApps;
+@property(copy) NSArray<MountedDisk *> *networkDisks;
 @property(copy) NSString *diskName, *load, *uptime;
-@property uint64_t gpuBudget, available, capacity, readBytes, writtenBytes;
-@property BOOL reading, writing;
+@property uint64_t gpuBudget, available, capacity;
 @property(copy) NSDictionary<NSString *, NSNumber *> *accessories;
 @property(copy) NSDictionary *power;
 @property(copy) NSString *latency;
 @property(copy) NSArray<NSNumber *> *cores;
 @property NSInteger efficiencyCoreCount;
 @property(copy) NSDictionary<NSString *, NSNumber *> *temperatures, *watts;
-@property double efficiencyGHz, performanceGHz, busVoltage, ssdHealth, ssdTemperature, diskReadRate,
-    diskWriteRate;
-@property uint64_t dataUsed, rawFree, swap, pageIns, pageOuts;
+@property double efficiencyGHz, performanceGHz, busVoltage, ssdHealth, ssdTemperature;
+@property uint64_t dataUsed, rawFree, pageIns, pageOuts;
+@property(readonly) uint64_t usedBytes, purgeableBytes;
+@property BOOL hasPaging;
 @property(copy) NSDictionary *network;
 @property(copy) NSArray<ProcessRow *> *networkProcesses;
 @property NSTimeInterval boot, awake;
-@property(copy) NSString *batteryCondition;
+@property(copy) NSString *batteryCondition, *energyMode;
+@property(copy) NSNumber *batteryHealth;
 @end
 
 // Each menu session owns a reader. Calls run serially on its worker queue.

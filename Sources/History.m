@@ -117,6 +117,10 @@ typedef struct {
     return data;
 }
 - (void)recordSystem:(SystemSample)s battery:(BatterySample)b at:(NSTimeInterval)t {
+    if (s.hasDisk)
+        [self add:@"Disk Activity" first:s.readRate second:s.writeRate time:t];
+    if (s.hasSwap)
+        [self add:@"Swap" first:s.swapTotal ? 100.0 * s.swapUsed / s.swapTotal : 0 second:0 time:t];
     if (s.cpu >= 0)
         [self add:@"CPU" first:s.user second:s.kernel time:t];
     if (s.gpu >= 0)

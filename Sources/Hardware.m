@@ -36,6 +36,13 @@ extern int IOReportStateGetCount(CFDictionaryRef);
 extern CFStringRef IOReportStateGetNameForIndex(CFDictionaryRef, int);
 extern int64_t IOReportStateGetResidency(CFDictionaryRef, int);
 
+// This 14-core M4 Max exposes two independent performance clusters and four GPU zones.
+// Read the calibrated channels, ignoring the offsets returned by powered-down clusters.
+static const uint32_t efficiencyKeys[] = {'Te05', 'Te0S', 'Tex0', 'Tex2'};
+static const uint32_t performanceKeys[] = {'Tp01', 'Tp05', 'Tp09', 'Tp0D', 'Tp0H',
+                                           'Tp1j', 'Tp1n', 'Tp1t', 'Tp1w', 'Tp1z'};
+static const uint32_t graphicsKeys[] = {'Tg05', 'Tg1V', 'Tg2g', 'Tg3i'};
+
 @implementation Hardware {
     io_connect_t _smc;
     CFTypeRef _subscription;
@@ -45,6 +52,7 @@ extern int64_t IOReportStateGetResidency(CFDictionaryRef, int);
     NSTimeInterval _previousTime;
     double _fps, _cpuGHz;
     NSDictionary *_energyWatts;
+    double _temperatures[18];
 }
 
 - (instancetype)init {
@@ -77,7 +85,7 @@ extern int64_t IOReportStateGetResidency(CFDictionaryRef, int);
             BOOL gpu = [group isEqual:@"GPU Stats"] && [subgroup isEqual:@"GPU Performance States"] &&
                        [name isEqual:@"GPUPH"];
             BOOL display =
-                [group isEqual:@"DCP"] && [subgroup isEqual:@"swap"] && [name hasPrefix:@"subframes("];
+                [group hasPrefix:@"DCP"] && [subgroup isEqual:@"swap"] && [name hasPrefix:@"subframes("];
             BOOL energy =
                 [group isEqual:@"Energy Model"] &&
                 ([name isEqual:@"CPU Energy"] || [name isEqual:@"GPU Energy"] || [name isEqual:@"ANE"]);
@@ -127,12 +135,13 @@ extern int64_t IOReportStateGetResidency(CFDictionaryRef, int);
     return NAN;
 }
 
-- (double)temperature:(const uint32_t *)keys count:(size_t)count {
+- (double)readTemperatures:(const uint32_t *)keys count:(NSUInteger)count into:(double *)readings {
     double sum = 0;
-    int valid = 0;
-    for (size_t i = 0; i < count; i++) {
+    NSUInteger valid = 0;
+    for (NSUInteger i = 0; i < count; i++) {
         double value = [self smc:keys[i]];
-        if (value > 10 && value < 130) {
+        readings[i] = value > 10 && value < 130 ? value : NAN;
+        if (isfinite(readings[i])) {
             sum += value;
             valid++;
         }
@@ -247,35 +256,28 @@ extern int64_t IOReportStateGetResidency(CFDictionaryRef, int);
         @"Airflow 1" : @((uint32_t)'TaLP'),
         @"Airflow 2" : @((uint32_t)'TaRF'),
         @"Battery" : @((uint32_t)'TB1T'),
-        @"Thunderbolt Left" : @((uint32_t)'TTLD'),
-        @"Thunderbolt Right" : @((uint32_t)'TTRD'),
+        @"Thunderbolt Left" : @((uint32_t)'TaLT'),
+        @"Thunderbolt Right" : @((uint32_t)'TaRT'),
         @"Wi-Fi" : @((uint32_t)'TW0P'),
         @"SSD" : @((uint32_t)'TH0x'),
         @"Palm Rest 1" : @((uint32_t)'Ts0P'),
         @"Palm Rest 2" : @((uint32_t)'Ts1P')
     };
-    NSMutableDictionary *keys = [map mutableCopy];
-    NSArray *groups = @[
-        @[ @((uint32_t)'Te05'), @((uint32_t)'Te0S'), @((uint32_t)'Te09'), @((uint32_t)'Te0H') ],
-        @[
-            @((uint32_t)'Tp01'), @((uint32_t)'Tp05'), @((uint32_t)'Tp09'), @((uint32_t)'Tp0D'),
-            @((uint32_t)'Tp0V'), @((uint32_t)'Tp0Y'), @((uint32_t)'Tp0b'), @((uint32_t)'Tp0e'),
-            @((uint32_t)'Tp0h'), @((uint32_t)'Tp0l')
-        ],
-        @[ @((uint32_t)'Tg1U'), @((uint32_t)'Tg1k'), @((uint32_t)'Tg0K'), @((uint32_t)'Tg0L') ]
-    ];
-    NSArray *labels = @[ @"CPU Efficiency Core", @"CPU Performance Core", @"Graphics" ];
-    for (NSUInteger g = 0; g < groups.count; g++) {
-        NSArray *group = groups[g];
-        for (NSUInteger i = 0; i < group.count; i++)
-            keys[[NSString stringWithFormat:@"%@ %lu", labels[g], i + 1]] = group[i];
-    }
     NSMutableDictionary *readings = [NSMutableDictionary dictionary];
-    for (NSString *name in keys) {
-        double value = [self smc:[keys[name] unsignedIntValue]];
+    for (NSString *name in map) {
+        double value = [self smc:[map[name] unsignedIntValue]];
         if (value > 10 && value < 130)
             readings[name] = @(value);
     }
+    NSArray *labels = @[ @"CPU Efficiency Core", @"CPU Performance Core", @"Graphics" ];
+    NSUInteger start[] = {0, 4, 14, 18};
+    for (NSUInteger g = 0; g < labels.count; g++)
+        for (NSUInteger i = start[g]; i < start[g + 1]; i++) {
+            if (!isfinite(_temperatures[i]))
+                continue;
+            NSString *name = [NSString stringWithFormat:@"%@ %lu", labels[g], i - start[g] + 1];
+            readings[name] = @(_temperatures[i]);
+        }
     return readings;
 }
 - (NSDictionary *)powerReadings {
@@ -289,8 +291,6 @@ extern int64_t IOReportStateGetResidency(CFDictionaryRef, int);
 }
 
 - (HardwareSample)sample {
-    const uint32_t cpu[] = {'Tp01', 'Tp05', 'Tp09', 'Tp0D', 'Tp0V', 'Tp0Y', 'Tp0b', 'Tp0e'};
-    const uint32_t gpu[] = {'Tg1U', 'Tg1k', 'Tg0K', 'Tg0L', 'Tg0d', 'Tg0e', 'Tg0j', 'Tg0k'};
     double fan = NAN;
     for (int i = 0; i < 2; i++) {
         double rpm = [self smc:i ? 'F1Ac' : 'F0Ac'];
@@ -304,14 +304,10 @@ extern int64_t IOReportStateGetResidency(CFDictionaryRef, int);
     for (NSUInteger i = 0; i < _states.length / 8; i++)
         maximum = fmax(maximum, states[i * 2] / 1e9);
     double frequency = [self gpuFrequency];
-    // Powered-down performance clusters return calibration offsets instead of die temperatures.
-    double cpuTemp = [self smc:'TCMb'];
-    if (!(cpuTemp > 10 && cpuTemp < 130))
-        cpuTemp = [self temperature:cpu count:sizeof(cpu) / sizeof(*cpu)];
-    if (!(cpuTemp > 10 && cpuTemp < 130))
-        cpuTemp = NAN;
-    return (HardwareSample){
-        cpuTemp, [self temperature:gpu count:sizeof(gpu) / sizeof(*gpu)], fan, frequency, maximum, _fps,
-        _cpuGHz};
+    double efficiency = [self readTemperatures:efficiencyKeys count:4 into:_temperatures];
+    double performance = [self readTemperatures:performanceKeys count:10 into:_temperatures + 4];
+    double graphics = [self readTemperatures:graphicsKeys count:4 into:_temperatures + 14];
+    double cpu = isfinite(performance) ? performance : efficiency;
+    return (HardwareSample){cpu, graphics, fan, frequency, maximum, _fps, _cpuGHz};
 }
 @end
