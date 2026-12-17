@@ -1,6 +1,18 @@
 #import "MenuSurface.h"
 #import <QuartzCore/QuartzCore.h>
 
+NSString *menuAppName(void) {
+    return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleName"] ?: NSProcessInfo.processInfo.processName;
+}
+
+NSMenu *menuAppCommands(void) {
+    NSMenu *menu = [NSMenu new];
+    [menu addItemWithTitle:[@"Quit " stringByAppendingString:menuAppName()]
+                    action:@selector(terminate:)
+             keyEquivalent:@"q"];
+    return menu;
+}
+
 static const CGFloat sectionCornerRadius = 11;
 static const CGFloat backdropExpansion = 156;
 

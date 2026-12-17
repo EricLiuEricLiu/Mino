@@ -3,13 +3,13 @@
 #import "Dashboard.h"
 #import "MenuSurface.h"
 
-@interface StatsMenu : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@interface AppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 - (void)powerChanged;
 @end
 
-static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context powerChanged]; }
+static void powerSourceChanged(void *context) { [(__bridge AppDelegate *)context powerChanged]; }
 
-@implementation StatsMenu {
+@implementation AppDelegate {
     NSStatusItem *_item;
     Sampler *_sampler;
     SystemSample _system;
@@ -42,6 +42,7 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
     NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
                                                           inDomains:NSUserDomainMask]
                          .firstObject;
+    // Preserve the original archive across the rename to Mino.
     _archive = [[History alloc]
         initWithArchiveAtURL:[support URLByAppendingPathComponent:@"Stats Menu/History.plist"]];
     _activeSection = NoSection;
@@ -53,7 +54,7 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
     _item.button.action = @selector(statusClick:);
     [_item.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
     _item.button.imagePosition = NSImageOnly;
-    _item.button.toolTip = @"Stats Menu";
+    _item.button.toolTip = menuAppName();
     _item.button.imageScaling = NSImageScaleNone;
 
     _powerSource = IOPSNotificationCreateRunLoopSource(powerSourceChanged, (__bridge void *)self);
@@ -179,9 +180,9 @@ static BOOL needsSectionSample(Section s) {
     _networkPrimed = _healthPrimed = NO;
     _dashboard = [Dashboard new];
     _dashboard.archive = _archive;
-    __weak StatsMenu *owner = self;
+    __weak AppDelegate *owner = self;
     _dashboard.sectionChanged = ^(Section s) {
-        StatsMenu *app = owner;
+        AppDelegate *app = owner;
         if (!app)
             return;
         app->_activeSection = s;
@@ -208,13 +209,13 @@ static BOOL needsSectionSample(Section s) {
     [_backdrop showBehindWindow:_panel];
     [_backdrop makeKeyWindow];
     [_item.button highlight:YES];
-    __weak StatsMenu *weakSelf = self;
+    __weak AppDelegate *weakSelf = self;
     _outsideClick =
         [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown |
                                                        NSEventMaskOtherMouseDown
                                                handler:^(NSEvent *event) {
                                                    (void)event;
-                                                   StatsMenu *owner = weakSelf;
+                                                   AppDelegate *owner = weakSelf;
                                                    if (!owner)
                                                        return;
                                                    NSStatusBarButton *button = owner->_item.button;
@@ -250,8 +251,7 @@ static BOOL needsSectionSample(Section s) {
     NSEvent *event = NSApp.currentEvent;
     if (event.type == NSEventTypeRightMouseUp || (event.modifierFlags & NSEventModifierFlagControl)) {
         [_panel close];
-        NSMenu *menu = [NSMenu new];
-        [menu addItemWithTitle:@"Quit Stats Menu" action:@selector(terminate:) keyEquivalent:@"q"];
+        NSMenu *menu = menuAppCommands();
         [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -2) inView:sender];
     } else if (_panel.visible) {
         [_panel close];
@@ -374,7 +374,7 @@ int main(void) {
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        __attribute__((objc_precise_lifetime)) StatsMenu *delegate = [StatsMenu new];
+        __attribute__((objc_precise_lifetime)) AppDelegate *delegate = [AppDelegate new];
         app.delegate = delegate;
         [app run];
     }

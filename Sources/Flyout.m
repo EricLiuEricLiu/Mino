@@ -253,7 +253,7 @@ typedef NS_ENUM(NSInteger, Kind) {
                                 : [_page isEqual:@"Battery"] ? @"Battery Settings"
                                 : [_page isEqual:@"Disk"]    ? @"Disk Utility"
                                                              : @"System Information";
-            NSArray *names = @[ @"Activity Monitor", @"Console", @"Terminal", utility, @"Stats Menu" ];
+            NSArray *names = @[ @"Activity Monitor", @"Console", @"Terminal", utility, menuAppName() ];
             if (!_buttons)
                 _buttons = [NSMutableArray array];
             for (NSUInteger i = 0; i < names.count; i++) {
@@ -272,9 +272,10 @@ typedef NS_ENUM(NSInteger, Kind) {
                     b.identifier = name;
                     b.toolTip = name;
                     b.accessibilityLabel = name;
-                    if ([name isEqual:@"Stats Menu"] || [name hasSuffix:@" Settings"])
+                    BOOL ownMenu = [name isEqual:menuAppName()];
+                    if (ownMenu || [name hasSuffix:@" Settings"])
                         b.image = [NSImage
-                            imageWithSystemSymbolName:[name isEqual:@"Stats Menu"] ? @"chart.bar.xaxis"
+                            imageWithSystemSymbolName:ownMenu ? @"chart.bar.xaxis"
                                                       : [name isEqual:@"Battery Settings"] ? @"battery.100"
                                                                                            : @"network"
                              accessibilityDescription:name];

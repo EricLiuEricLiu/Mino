@@ -177,12 +177,12 @@ static NSString *pageForSection(Section section) {
         _reported = NoSection;
         _launchers = [NSMutableArray array];
         NSArray *utilityNames =
-            @[ @"Activity Monitor", @"Console", @"Terminal", @"System Information", @"Stats Menu" ];
+            @[ @"Activity Monitor", @"Console", @"Terminal", @"System Information", menuAppName() ];
         for (NSString *name in utilityNames) {
             NSURL *url = [NSURL fileURLWithPath:[@"/System/Applications/Utilities"
                                                     stringByAppendingPathComponent:
                                                         [name stringByAppendingPathExtension:@"app"]]];
-            BOOL ownMenu = [name isEqual:@"Stats Menu"];
+            BOOL ownMenu = [name isEqual:menuAppName()];
             NSImage *icon = ownMenu ? [NSImage imageWithSystemSymbolName:@"chart.bar.xaxis"
                                                 accessibilityDescription:name]
                                     : [NSWorkspace.sharedWorkspace iconForFile:url.path];
@@ -205,7 +205,7 @@ static NSString *pageForSection(Section section) {
     uint64_t ram = NSProcessInfo.processInfo.physicalMemory;
     switch (section) {
     case NoSection:
-        return @[ @"Stats Menu", @"" ];
+        return @[ menuAppName(), @"" ];
     case Network:
         return @[
             @"Network", [NSString stringWithFormat:@"Upload %@\nDownload %@", self.fields[0], self.fields[1]]
@@ -263,7 +263,7 @@ static NSString *pageForSection(Section section) {
     case Accessories:
         return @[ @"Bluetooth batteries", [_accessoryNames componentsJoinedByString:@", "] ];
     case Launchers:
-        return @[ @"Utilities", @"Activity Monitor, Console, Terminal, System Information, Stats Menu" ];
+        return @[ @"Utilities", [[_launchers valueForKey:@"identifier"] componentsJoinedByString:@", "] ];
     }
 }
 - (void)refresh {
@@ -326,9 +326,8 @@ static NSString *pageForSection(Section section) {
     [self launchName:button.identifier sender:button];
 }
 - (void)launchName:(NSString *)name sender:(NSView *)button {
-    if ([name isEqual:@"Stats Menu"]) {
-        NSMenu *menu = [NSMenu new];
-        [menu addItemWithTitle:@"Quit Stats Menu" action:@selector(terminate:) keyEquivalent:@"q"];
+    if ([name isEqual:menuAppName()]) {
+        NSMenu *menu = menuAppCommands();
         [menu popUpMenuPositioningItem:nil atLocation:NSZeroPoint inView:button];
         return;
     }

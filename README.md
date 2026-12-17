@@ -1,4 +1,4 @@
-# Stats Menu
+# Mino
 
 A native macOS menu bar monitor for an M4 Max MacBook Pro. The fixed two-line readout shows upload and download, CPU, GPU, memory pressure, battery time, and battery charge.
 
@@ -11,7 +11,7 @@ make test
 make run
 ```
 
-The build produces `build/Stats Menu.app`. Click the readout to open the combined menu. Hover over a card to open its detailed panel. Move sideways into the panel to inspect individual cores, network interfaces, temperature sensors, and history charts. Graphs have a time-range selector. Battery and AirPods open the power overview. Hover over the rings for adapter and battery health details or the small chart for charge history. Disk opens the volume list and activity overview. Hover over a disk for its capacity ring or the activity graph for read and write history. Click a capacity ring to open that volume in Finder.
+The build produces `build/Mino.app`. Click the readout to open the combined menu. Hover over a card to open its detailed panel. Move sideways into the panel to inspect individual cores, network interfaces, temperature sensors, and history charts. Graphs have a time-range selector. Battery and AirPods open the power overview. Hover over the rings for adapter and battery health details or the small chart for charge history. Disk opens the volume list and activity overview. Hover over a disk for its capacity ring or the activity graph for read and write history. Click a capacity ring to open that volume in Finder.
 
 On macOS 26 and later, both columns use the same soft, clear Liquid Glass with light text and colored graphs. Earlier macOS versions use the system menu material.
 
@@ -35,9 +35,9 @@ The battery overview uses the maximum capacity percentage reported by macOS. Its
 
 Flyouts open immediately using the most recent sample. Hardware scans run separately. The first menu snapshot can reuse readings from the previous ten seconds. The menu pings `1.1.1.1` up to once every 30 seconds while open. The network panel reads interface configuration, Wi-Fi statistics from CoreWLAN, VPN connection time, and per-process rates from nettop. It requests the public IP and country for each available IP family from Cloudflare over HTTPS. The battery health and Bluetooth helpers run on demand.
 
-The short charts retain 89 samples. The longer charts average observations into fixed-size buckets for five time windows from one hour to 30 days. Menu bar metrics, disk activity, and swap accumulate while the display is awake. Detailed hardware metrics accumulate while their panels are open. History is saved locally every 15 minutes and on normal quit under `~/Library/Application Support/Stats Menu`.
+The short charts retain 89 samples. The longer charts average observations into fixed-size buckets for five time windows from one hour to 30 days. Menu bar metrics, disk activity, and swap accumulate while the display is awake. Detailed hardware metrics accumulate while their panels are open. Mino saves history locally every 15 minutes and on normal quit. It keeps the original `~/Library/Application Support/Stats Menu` folder so existing charts carry over.
 
-Battery history also uses power notifications while the display sleeps. On launch and after a pause of at least 30 seconds, Stats Menu checks the Mac’s local power log in the background for missing readings from the past day. It reads only timestamps, charge levels, and power source, and preserves existing samples. The log is optional and its format can change with macOS.
+Battery history also uses power notifications while the display sleeps. On launch and after a pause of at least 30 seconds, Mino checks the Mac’s local power log in the background for missing readings from the past day. It reads only timestamps, charge levels, and power source, and preserves existing samples. The log is optional and its format can change with macOS.
 
 The compact and expanded battery charts show 69 and 96 bars respectively. Lighter bars interpolate gaps of up to a day between known readings. Gray bars indicate an unknown power source. Estimates appear only in the chart. Longer gaps and periods outside the available history stay blank.
 

@@ -367,6 +367,11 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         CHECK(glass && glass.style == NSGlassEffectViewStyleClear && !glass.tintColor);
     }
     NSArray *controls = canvas.accessibilityChildren;
+    CHECK([[controls.lastObject accessibilityLabel] isEqual:menuAppName()]);
+    CHECK([[controls[Launchers] accessibilityLabel] hasSuffix:menuAppName()]);
+    NSMenuItem *quit = [menuAppCommands() itemAtIndex:0];
+    CHECK([quit.title isEqual:[@"Quit " stringByAppendingString:menuAppName()]]);
+    CHECK(quit.action == @selector(terminate:) && [quit.keyEquivalent isEqual:@"q"]);
     for (Section section = Network; section < Launchers; section++) {
         if (section == Memory || section == GPU) {
             NSRect row = [controls[section] accessibilityFrameInParentSpace];

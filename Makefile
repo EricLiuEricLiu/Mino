@@ -1,5 +1,6 @@
-APP = build/Stats Menu.app
-BINARY = $(APP)/Contents/MacOS/StatsMenu
+NAME = Mino
+APP = build/$(NAME).app
+BINARY = $(APP)/Contents/MacOS/$(NAME)
 SOURCES = Sources/MenuSurface.m Sources/Sampler.m Sources/Readout.m Sources/Hardware.m Sources/NetworkDetails.m Sources/Details.m Sources/History.m Sources/Flyout.m Sources/Dashboard.m
 HEADERS = Sources/MenuSurface.h Sources/MenuDrawing.h Sources/Sampler.h Sources/Readout.h Sources/Hardware.h Sources/NetworkDetails.h Sources/Details.h Sources/History.h Sources/Flyout.h Sources/Dashboard.h
 FLAGS = -Os -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=13.0

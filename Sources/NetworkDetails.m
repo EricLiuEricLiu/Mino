@@ -160,7 +160,8 @@ static NSDictionary *vpnStatus(NSString *serviceID) {
     return [rows subarrayWithRange:NSMakeRange(0, MIN(5, rows.count))];
 }
 - (void)update:(Details *)details {
-    SCDynamicStoreRef store = SCDynamicStoreCreate(NULL, CFSTR("Stats Menu"), NULL, NULL);
+    SCDynamicStoreRef store =
+        SCDynamicStoreCreate(NULL, (__bridge CFStringRef)NSProcessInfo.processInfo.processName, NULL, NULL);
     if (!store)
         return;
     NSMutableArray *interfaces = [NSMutableArray array], *addresses = [NSMutableArray array];
