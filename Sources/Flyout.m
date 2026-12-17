@@ -232,6 +232,9 @@ typedef NS_ENUM(NSInteger, Kind) {
     NSUInteger index = 0;
     for (Card *c in _cards) {
         NSView *section = [self contentForSection:index++ frame:NSMakeRect(8, y, w - 16, c.height)];
+        BOOL chargeChart = c.kind == ChargeHistory || (c.kind == Chart && [c.title isEqual:@"Battery"]);
+        section.toolTip = chargeChart ? @"Lighter bars are estimates. Gray means the power source is unknown."
+                                      : nil;
         if (c.kind == Disconnect) {
             if (!_disconnect) {
                 _disconnect = [NSButton buttonWithTitle:@"Disconnect" target:self action:@selector(utility:)];
@@ -370,20 +373,23 @@ static void progressBar(NSRect frame, double fraction) {
     }
 }
 
-- (void)drawCharge:(NSData *)data inRect:(NSRect)rect {
-    const GraphPoint *points = data.bytes;
-    NSUInteger n = data.length / sizeof(GraphPoint);
-    CGFloat step = NSWidth(rect) / MAX(1, n), bottom = NSMaxY(rect) - 13;
+- (void)drawChargeForRange:(NSUInteger)range inRect:(NSRect)rect {
+    const CGFloat step = 3;
+    NSUInteger count = floor((NSWidth(rect) + 1) / step);
+    NSData *data = [_history chargeBars:count range:range time:NSDate.date.timeIntervalSince1970];
+    const ChargeBar *bars = data.bytes;
+    NSUInteger n = data.length / sizeof(ChargeBar);
+    CGFloat origin = round(NSMidX(rect) - (step * n - 1) / 2), bottom = NSMaxY(rect) - 13;
     NSInteger start = -1;
     for (NSUInteger i = 0; i <= n; i++) {
-        BOOL valid = i < n && isfinite(points[i].first);
-        BOOL plugged = valid && points[i].first > points[i].second;
-        CGFloat x = NSMinX(rect) + step * i;
+        BOOL valid = i < n && isfinite(bars[i].percent);
+        BOOL plugged = valid && bars[i].source == ChargePlugged;
+        CGFloat x = origin + step * i;
         if (plugged && start < 0)
             start = i;
         if (!plugged && start >= 0) {
-            CGFloat left = NSMinX(rect) + step * start;
-            NSRect stripe = NSMakeRect(left, bottom + 4, x - left, 8);
+            CGFloat left = origin + step * start;
+            NSRect stripe = NSMakeRect(left, bottom + 4, x - left - 1, 8);
             progressBar(stripe, 1);
             if (NSWidth(stripe) > 21)
                 drawMenuIcon([NSImage imageWithSystemSymbolName:@"bolt.fill" accessibilityDescription:nil],
@@ -392,9 +398,11 @@ static void progressBar(NSRect frame, double fraction) {
         }
         if (!valid)
             continue;
-        CGFloat height = (NSHeight(rect) - 13) * (points[i].first + points[i].second) / 100;
-        [(plugged ? primarySeries() : secondarySeries()) setFill];
-        NSRectFill(NSMakeRect(x, bottom - height, MAX(.5, step - .65), height));
+        CGFloat height = (NSHeight(rect) - 13) * bars[i].percent / 100;
+        NSColor *color = bars[i].source == ChargeUnknown ? NSColor.systemGrayColor
+                                                        : plugged ? primarySeries() : secondarySeries();
+        [(bars[i].estimated ? [color colorWithAlphaComponent:.68] : color) setFill];
+        NSRectFill(NSMakeRect(x, bottom - height, step - 1, height));
     }
 }
 
@@ -403,7 +411,13 @@ static void progressBar(NSRect frame, double fraction) {
     BOOL disk = shortDisk || [c.title isEqual:@"Disk Activity"];
     BOOL mirrored = disk || [c.title isEqual:@"Network"];
     BOOL compact = c.kind == ChargeHistory;
-    NSString *key = compact ? @"Battery" : c.title;
+    if (compact || [c.title isEqual:@"Battery"]) {
+        CGFloat inset = compact ? 8 : 30;
+        [self drawChargeForRange:compact ? 2 : _rangeIndex
+                         inRect:NSMakeRect(16, y + inset, w - 32, c.height - inset - 8)];
+        return;
+    }
+    NSString *key = c.title;
     NSData *data;
     if (shortDisk) {
         NSData *samples = self.owner.shortHistory;
@@ -419,12 +433,7 @@ static void progressBar(NSRect frame, double fraction) {
         }
         data = rates;
     } else {
-        data = [_history points:key range:compact ? 2 : _rangeIndex time:NSDate.date.timeIntervalSince1970];
-    }
-    if ([key isEqual:@"Battery"]) {
-        CGFloat inset = compact ? 8 : 30;
-        [self drawCharge:data inRect:NSMakeRect(16, y + inset, w - 32, c.height - inset - 8)];
-        return;
+        data = [_history points:key range:_rangeIndex time:NSDate.date.timeIntervalSince1970];
     }
     const GraphPoint *points = data.bytes;
     NSInteger n = data.length / sizeof(GraphPoint);
@@ -672,16 +681,19 @@ static void progressBar(NSRect frame, double fraction) {
 - (BOOL)containsPointer {
     return _panel.visible && (NSPointInRect(NSEvent.mouseLocation, _panel.frame) || _child.containsPointer);
 }
-- (void)dismiss {
+- (void)detach {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
-    NSWindow *parent = _panel.parentWindow;
-    [parent removeChildWindow:_panel];
-    [_child dismiss];
+    [_panel.parentWindow removeChildWindow:_panel];
+    [_child detach];
     [_panel orderOut:nil];
-    if (parent)
-        [MenuBackdrop refreshForWindow:parent];
     _page = nil;
     _pendingTarget = nil;
+}
+- (void)dismiss {
+    NSWindow *parent = _panel.parentWindow;
+    [self detach];
+    if (parent)
+        [MenuBackdrop refreshForWindow:parent];
 }
 - (void)exitCanvas {
     [NSObject cancelPreviousPerformRequestsWithTarget:self
@@ -1109,7 +1121,8 @@ static void progressBar(NSRect frame, double fraction) {
         return;
     BOOL changed = ![_page isEqual:page];
     if (changed) {
-        [_child dismiss];
+        // Refresh the shared backdrop once, after the replacement page is in place.
+        [_child detach];
         _pendingTarget = nil;
         _canvas.rangeIndex = [page isEqual:@"history/Battery"]   ? 2
                              : [page isEqual:@"history/Network"] ? 1
@@ -1151,7 +1164,7 @@ static void progressBar(NSRect frame, double fraction) {
         [_panel orderFront:nil];
     if (_child.panel.visible && _pendingTarget)
         [self showChild];
-    if (moved || opening)
+    if (changed || moved || opening)
         [MenuBackdrop refreshForWindow:parent];
 }
 @end

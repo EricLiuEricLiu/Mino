@@ -19,6 +19,7 @@ static void powerSourceChanged(void *context) { [(__bridge StatsMenu *)context p
     CFRunLoopSourceRef _powerSource;
     BOOL _displaySleeping;
     BOOL _systemSleeping;
+    NSTimeInterval _pausedAt;
     NSMutableData *_history;
     NSPanel *_panel;
     MenuBackdrop *_backdrop;
@@ -279,9 +280,13 @@ static BOOL needsSectionSample(Section s) {
 }
 
 - (void)powerChanged {
-    if (_systemSleeping || _displaySleeping)
+    if (_systemSleeping)
         return;
     _battery = currentBattery();
+    if (_displaySleeping) {
+        [_archive recordBattery:_battery at:NSDate.date.timeIntervalSince1970];
+        return;
+    }
     [self render];
     if (_panel.visible)
         [self updateDashboard];
@@ -313,6 +318,20 @@ static BOOL needsSectionSample(Section s) {
     _timer = [NSTimer timerWithTimeInterval:3 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     _timer.tolerance = 0.25;
     [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+
+    // Recover recent observations once on launch and after a pause. No sleep timer
+    // or database reads on the hover path.
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    NSTimeInterval since = MAX(_pausedAt, now - 86400);
+    if (now - since < 30)
+        return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSURL *url = [NSURL fileURLWithPath:@"/var/db/powerlog/Library/BatteryLife/CurrentPowerlog.PLSQL"];
+        History *log = [History batteryLogAtURL:url since:since until:now];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self->_archive fillBatteryGapsFrom:log];
+        });
+    });
 }
 
 - (void)sleepStateChanged:(NSNotification *)note {
@@ -325,6 +344,10 @@ static BOOL needsSectionSample(Section s) {
     if ([note.name isEqual:NSWorkspaceScreensDidWakeNotification])
         _displaySleeping = NO;
     if (_systemSleeping || _displaySleeping) {
+        if (_timer) {
+            _pausedAt = NSDate.date.timeIntervalSince1970;
+            [_archive recordBattery:currentBattery() at:_pausedAt];
+        }
         [_panel close];
         [_timer invalidate];
         _timer = nil;

@@ -1,6 +1,7 @@
 #import "Readout.h"
 #import "Dashboard.h"
 #import "MenuSurface.h"
+#import <sqlite3.h>
 #import <unistd.h>
 
 #define CHECK(x)                                                                                             \
@@ -81,6 +82,69 @@ static int checkHistory(void) {
     const GraphPoint *points = empty.bytes;
     for (NSUInteger i = 0; i < empty.length / sizeof(*points); i++)
         CHECK(isnan(points[i].first));
+    return 0;
+}
+
+static int checkChargeHistory(void) {
+    History *history = [History new];
+    NSTimeInterval t = 1800000000, slot = 86400 / 160;
+    [history recordBattery:(BatterySample){.percent = 0} at:t];
+    [history recordBattery:(BatterySample){.percent = 80, .externalPower = YES} at:t + 4 * slot];
+    [history recordBattery:(BatterySample){.percent = 100, .externalPower = YES} at:t + 6 * slot];
+    [history recordBattery:(BatterySample){.percent = -1} at:t + 7 * slot];
+    NSTimeInterval end = t + 7 * slot;
+    NSData *data = [history chargeBars:160 range:2 time:end];
+    const ChargeBar *bars = data.bytes;
+    CHECK(data.length == 160 * sizeof(ChargeBar));
+    CHECK(isnan(bars[151].percent) && isnan(bars[159].percent));
+    CHECK(bars[152].percent == 0 && !bars[152].estimated);
+    CHECK(bars[154].percent == 40 && bars[154].estimated && bars[154].source == ChargeUnknown);
+    CHECK(bars[157].percent == 90 && bars[157].estimated && bars[157].source == ChargePlugged);
+    NSData *raw = [history points:@"Battery" range:2 time:end];
+    CHECK(isnan(((const GraphPoint *)raw.bytes)[154].first));
+
+    NSURL *url = [NSURL
+        fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+    CHECK(![History batteryLogAtURL:url since:t until:end]);
+    CHECK(![NSFileManager.defaultManager fileExistsAtPath:url.path]);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open(url.fileSystemRepresentation, &db) == SQLITE_OK);
+    CHECK(![History batteryLogAtURL:url since:t until:end]);
+    const char *sql = "CREATE TABLE PLBatteryAgent_EventBackward_Battery"
+                      "(timestamp REAL, Level REAL, ExternalConnected INTEGER);"
+                      "INSERT INTO PLBatteryAgent_EventBackward_Battery VALUES "
+                      "(1799999460,5,0), (1800000000,55,1), (1800001080,20,1), (1800001110,30,1),"
+                      "(1800001620,NULL,0), (1800001621,150,1), (1800001622,30,NULL), (1800003780,90,1)";
+    CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+    History *log = [History batteryLogAtURL:url since:t until:end - 1];
+    [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+    CHECK(log != nil);
+    [history fillBatteryGapsFrom:nil];
+    [history fillBatteryGapsFrom:log];
+    [history fillBatteryGapsFrom:log];
+    data = [history chargeBars:160 range:2 time:end];
+    bars = data.bytes;
+    CHECK(isnan(bars[151].percent) && isnan(bars[159].percent));
+    CHECK(bars[152].percent == 0 && !bars[152].estimated);
+    CHECK(bars[154].percent == 25 && !bars[154].estimated && bars[154].source == ChargePlugged);
+    CHECK(bars[155].estimated && bars[155].percent == 52.5);
+
+    // A day of real samples remains continuous at both chart widths, even across a ring wrap.
+    for (int i = 0; i < 160; i++)
+        [history recordBattery:(BatterySample){.percent = 98, .externalPower = YES} at:t + 86400 + i * slot];
+    [history fillBatteryGapsFrom:log];
+    for (NSNumber *width in @[ @69, @96 ]) {
+        NSUInteger count = width.unsignedIntegerValue;
+        data = [history chargeBars:count range:2 time:t + 86400 + 159 * slot];
+        bars = data.bytes;
+        CHECK(data.length == count * sizeof(ChargeBar));
+        for (NSUInteger i = 0; i < count; i++)
+            CHECK(!bars[i].estimated && bars[i].percent == 98 && bars[i].source == ChargePlugged);
+    }
+    [history recordBattery:(BatterySample){.percent = 50} at:t + 5 * 86400];
+    data = [history chargeBars:96 range:3 time:t + 5 * 86400];
+    CHECK(isnan(((const ChargeBar *)data.bytes)[80].percent));
     return 0;
 }
 
@@ -196,6 +260,16 @@ static int checkBackdrop(MenuBackdrop *backdrop, NSWindow *menu) {
     NSRect expanded = NSInsetRect(bounds, -156, -156);
     CHECK(NSEqualRects(backdrop.frame, NSIntersectionRect(expanded, visible)));
     NSInteger y = pixels.pixelsHigh / 2;
+    if (!menuChild(menu) && NSMinX(expanded) >= NSMinX(visible)) {
+        // The single panel fades continuously over the entire outer margin.
+        CGFloat previous = 0;
+        for (NSInteger x = 0; x * NSWidth(backdrop.frame) / pixels.pixelsWide < 156; x++) {
+            CGFloat alpha = [pixels colorAtX:x y:y].alphaComponent;
+            CHECK(alpha >= previous && alpha - previous <= .025);
+            previous = alpha;
+        }
+        CHECK(previous == 1);
+    }
     if (NSMaxX(expanded) <= NSMaxX(visible))
         CHECK([pixels colorAtX:pixels.pixelsWide - 1 y:y].alphaComponent == 0);
     if (NSMinX(expanded) >= NSMinX(visible))
@@ -464,6 +538,7 @@ int main(void) {
         SystemSample reset = [sampler sample];
         CHECK(reset.cpu == -1 && isnan(reset.readRate) && isnan(reset.writeRate));
         CHECK(checkHistory() == 0);
+        CHECK(checkChargeHistory() == 0);
         CHECK(checkScrollFade() == 0);
         CHECK(checkFlyouts(second, battery) == 0);
         NSLog(@"Passed readout, sampling, sleep reset, history, storage, battery, network, and flyout checks.");

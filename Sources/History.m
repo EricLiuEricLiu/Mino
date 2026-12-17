@@ -1,4 +1,5 @@
 #import "History.h"
+#import <sqlite3.h>
 
 enum { Count = 160, Ranges = 5 };
 static const int seconds[Ranges] = {3600, 43200, 86400, 604800, 2592000};
@@ -116,6 +117,101 @@ typedef struct {
     }
     return data;
 }
+- (void)recordBattery:(BatterySample)b at:(NSTimeInterval)t {
+    if (b.percent >= 0 && b.percent <= 100)
+        [self add:@"Battery"
+             first:b.externalPower ? b.percent : 0
+            second:b.externalPower ? 0 : b.percent
+              time:t];
+}
+
+// macOS can keep recording charge while the app is suspended. This log is optional
+// and its schema is system-specific. Only read the three fields used by the graph.
++ (History *)batteryLogAtURL:(NSURL *)url since:(NSTimeInterval)start until:(NSTimeInterval)end {
+    sqlite3 *db = NULL;
+    sqlite3_stmt *query = NULL;
+    History *log = nil;
+    const char *sql = "SELECT timestamp, Level, ExternalConnected FROM PLBatteryAgent_EventBackward_Battery "
+                      "WHERE timestamp BETWEEN ? AND ? AND Level BETWEEN 0 AND 100 "
+                      "AND ExternalConnected IN (0,1) ORDER BY timestamp";
+    if (sqlite3_open_v2(url.fileSystemRepresentation, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, sql, -1, &query, NULL) == SQLITE_OK) {
+        sqlite3_bind_double(query, 1, start);
+        sqlite3_bind_double(query, 2, end);
+        log = [History new];
+        while (sqlite3_step(query) == SQLITE_ROW) {
+            double level = sqlite3_column_double(query, 1);
+            BOOL plugged = sqlite3_column_int(query, 2);
+            [log add:@"Battery"
+               first:plugged ? level : 0
+              second:plugged ? 0 : level
+                time:sqlite3_column_double(query, 0)];
+        }
+    }
+    sqlite3_finalize(query);
+    sqlite3_close(db);
+    return log;
+}
+
+- (void)fillBatteryGapsFrom:(History *)log {
+    if (!log)
+        return;
+    Series *source = log->_series[@"Battery"];
+    if (!source)
+        return;
+    Series *target = _series[@"Battery"];
+    if (!target) {
+        target = [Series new];
+        _series[@"Battery"] = target;
+    }
+    // Each range wraps independently. Never replace a live reading or a newer slot.
+    for (NSUInteger r = 0; r < Ranges; r++)
+        for (NSUInteger i = 0; i < Count; i++) {
+            Bucket b = source->bins[r][i], *dest = &target->bins[r][i];
+            if (b.samples && (!dest->samples || dest->slot < b.slot))
+                *dest = b;
+        }
+}
+
+- (NSData *)chargeBars:(NSUInteger)count range:(NSUInteger)index time:(NSTimeInterval)time {
+    if (!count || count > Count || index >= Ranges)
+        return nil;
+    NSData *data = [self points:@"Battery" range:index time:time];
+    const GraphPoint *values = data.bytes;
+    NSMutableData *result = [NSMutableData dataWithLength:count * sizeof(ChargeBar)];
+    ChargeBar *bars = result.mutableBytes;
+    NSUInteger previous = NSNotFound;
+    for (NSUInteger i = 0; i < count; i++) {
+        // Give each input bucket the same weight, regardless of how often it was sampled.
+        double ac = 0, battery = 0;
+        NSUInteger n = 0;
+        for (NSUInteger j = i * Count / count; j < (i + 1) * Count / count; j++) {
+            if (!isfinite(values[j].first))
+                continue;
+            ac += values[j].first;
+            battery += values[j].second;
+            n++;
+        }
+        if (!n) {
+            bars[i].percent = NAN;
+            continue;
+        }
+        bars[i] = (ChargeBar){(ac + battery) / n, ac > battery ? ChargePlugged : ChargeUnplugged, NO};
+        // Bridge at most one day between observations, only in the rendered chart.
+        // A change of power source doesn't tell us when the cable was connected.
+        if (previous != NSNotFound && i > previous + 1 &&
+            (i - previous - 1) * seconds[index] <= 86400 * count) {
+            ChargeBar a = bars[previous], b = bars[i];
+            for (NSUInteger j = previous + 1; j < i; j++) {
+                double level = a.percent + (b.percent - a.percent) * (j - previous) / (i - previous);
+                bars[j] = (ChargeBar){level, a.source == b.source ? a.source : ChargeUnknown, YES};
+            }
+        }
+        previous = i;
+    }
+    return result;
+}
+
 - (void)recordSystem:(SystemSample)s battery:(BatterySample)b at:(NSTimeInterval)t {
     if (s.hasDisk)
         [self add:@"Disk Activity" first:s.readRate second:s.writeRate time:t];
@@ -131,10 +227,6 @@ typedef struct {
         [self add:@"Memory" first:100 * (s.appMemory + s.wiredMemory + s.compressedMemory) second:0 time:t];
     if (s.upload >= 0 && s.download >= 0)
         [self add:@"Network" first:s.upload second:s.download time:t];
-    if (b.percent >= 0)
-        [self add:@"Battery"
-             first:b.externalPower ? b.percent : 0
-            second:b.externalPower ? 0 : b.percent
-              time:t];
+    [self recordBattery:b at:t];
 }
 @end

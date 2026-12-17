@@ -12,10 +12,10 @@ static CGFloat edgeOpacity(CGFloat distance, CGFloat start, CGFloat end) {
 }
 
 static NSBitmapImageRep *backdropGradient(NSRect frame, NSArray<NSValue *> *panels,
-                                          CGFloat start, CGFloat end) {
-    // This smooth gradient needs only one sample every three points. Work in screen coordinates
-    // so clipping the backdrop at the menu bar or Dock never introduces another fade.
-    NSInteger width = ceil(NSWidth(frame) / 3), height = ceil(NSHeight(frame) / 3);
+                                          CGFloat start, CGFloat end, CGFloat spacing) {
+    // The blur mask controls both radius and opacity. Sample it more finely than the faint
+    // shadow, keeping the same screen-space profile when clipped by the menu bar or Dock.
+    NSInteger width = ceil(NSWidth(frame) / spacing), height = ceil(NSHeight(frame) / spacing);
     NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
                                                                        pixelsWide:width
                                                                        pixelsHigh:height
@@ -33,7 +33,9 @@ static NSBitmapImageRep *backdropGradient(NSRect frame, NSArray<NSValue *> *pane
     CGFloat horizontal[width];
     for (NSValue *value in panels) {
         NSRect panel = value.rectValue;
-        for (NSInteger x = 0; x < width; x++) {
+        NSInteger left = MAX(0, floor((NSMinX(panel) - end - NSMinX(frame)) / dx));
+        NSInteger right = MIN(width, ceil((NSMaxX(panel) + end - NSMinX(frame)) / dx));
+        for (NSInteger x = left; x < right; x++) {
             CGFloat px = NSMinX(frame) + (x + .5) * dx;
             horizontal[x] = edgeOpacity(MAX(NSMinX(panel) - px, px - NSMaxX(panel)), start, end);
         }
@@ -44,7 +46,7 @@ static NSBitmapImageRep *backdropGradient(NSRect frame, NSArray<NSValue *> *pane
             if (vertical == 0)
                 continue;
             unsigned char *row = data + y * stride;
-            for (NSInteger x = 0; x < width; x++) {
+            for (NSInteger x = left; x < right; x++) {
                 unsigned char alpha = (unsigned char)(255 * horizontal[x] * vertical + .5);
                 // Blend overlapping fades into one shape before applying any dimming.
                 unsigned char *pixel = &row[x * 2 + 1];
@@ -62,6 +64,40 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
             collectPanels(child, panels);
 }
 
+// These filter controls aren't part of the public AppKit contract. Use them only
+// on an existing blur group that supports them, with the masked Gaussian as fallback.
+@protocol BackdropFilterFactory <NSObject>
++ (id)filterWithType:(NSString *)type;
+@end
+
+static id graduatedBlur(CALayer *layer, id blur, id mask) {
+    Class<BackdropFilterFactory> factory = [blur class];
+    @try {
+        if (mask && [factory respondsToSelector:@selector(filterWithType:)]) {
+            id effect = [factory filterWithType:@"variableBlur"];
+            if (effect) {
+                [effect setValue:@2.5 forKey:@"inputRadius"];
+                [effect setValue:mask forKey:@"inputMaskImage"];
+                [effect setValue:@YES forKey:@"inputNormalizeEdges"];
+                // The default popover is heavily downsampled, which leaves blocky
+                // text at small radii. Keep a single reduced-resolution pass.
+                if ([layer respondsToSelector:@selector(setScale:)])
+                    [layer setValue:@0.25 forKey:@"scale"];
+                return effect;
+            }
+        }
+    } @catch (NSException *exception) {
+        // Some systems expose the filter but not all its inputs.
+    }
+    @try {
+        id subtle = [blur copy];
+        [subtle setValue:@2.1 forKey:@"inputRadius"];
+        return subtle;
+    } @catch (NSException *exception) {
+        return blur;
+    }
+}
+
 @interface UntintedBlurView : NSVisualEffectView
 @end
 
@@ -76,7 +112,8 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
         for (CALayer *layer in group.sublayers) {
             id blur = nil;
             for (id filter in layer.filters)
-                if ([filter respondsToSelector:@selector(name)] && [[filter name] isEqual:@"gaussianBlur"])
+                if ([filter respondsToSelector:@selector(name)] &&
+                    ([[filter name] isEqual:@"gaussianBlur"] || [[filter name] isEqual:@"variableBlur"]))
                     blur = filter;
             if (!blur)
                 continue;
@@ -85,17 +122,7 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
             for (CALayer *overlay in group.sublayers)
                 if (overlay != layer)
                     overlay.hidden = YES;
-            // A full popover blur smears entire rows of background text into a solid band.
-            // Work on a copy so other AppKit materials keep their system radius.
-            if (layer.filters.count > 1) {
-                id subtle = [blur copy];
-                @try {
-                    [subtle setValue:@1.4 forKey:@"inputRadius"];
-                } @catch (NSException *exception) {
-                    subtle = blur;
-                }
-                layer.filters = @[ subtle ];
-            }
+            layer.filters = @[ graduatedBlur(layer, blur, self.layer.mask.contents) ];
             [CATransaction commit];
             return;
         }
@@ -105,7 +132,7 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
 
 @implementation MenuBackdrop {
     NSArray<NSValue *> *_panels;
-    CALayer *_mask;
+    UntintedBlurView *_blur;
     CALayer *_shadowGradient;
 }
 // Keep keyboard focus off both glass columns so AppKit gives them the same soft finish.
@@ -128,15 +155,14 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
         self.animationBehavior = NSWindowAnimationBehaviorNone;
         self.level = NSPopUpMenuWindowLevel;
         self.contentView.wantsLayer = YES;
-        NSVisualEffectView *blur = [[UntintedBlurView alloc] initWithFrame:self.contentView.bounds];
-        blur.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        blur.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-        blur.state = NSVisualEffectStateActive;
-        blur.material = NSVisualEffectMaterialPopover;
-        blur.wantsLayer = YES;
-        _mask = [CALayer layer];
-        blur.layer.mask = _mask;
-        [self.contentView addSubview:blur];
+        _blur = [[UntintedBlurView alloc] initWithFrame:self.contentView.bounds];
+        _blur.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        _blur.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        _blur.state = NSVisualEffectStateActive;
+        _blur.material = NSVisualEffectMaterialPopover;
+        _blur.wantsLayer = YES;
+        _blur.layer.mask = [CALayer layer];
+        [self.contentView addSubview:_blur];
         _shadowGradient = [CALayer layer];
         _shadowGradient.opacity = .10;
         _shadowGradient.zPosition = 1;
@@ -169,14 +195,15 @@ static void collectPanels(NSWindow *window, NSMutableArray<NSValue *> *panels) {
     }
     if (!NSEqualRects(frame, self.frame) || ![_panels isEqualToArray:panels]) {
         _panels = [panels copy];
-        NSBitmapImageRep *mask = backdropGradient(frame, panels, 6, 60);
-        NSBitmapImageRep *shadow = backdropGradient(frame, panels, -64, 140);
+        NSBitmapImageRep *mask = backdropGradient(frame, panels, 8, 140, 2);
+        NSBitmapImageRep *shadow = backdropGradient(frame, panels, -64, 140, 3);
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         if (!NSEqualRects(frame, self.frame))
             [self setFrame:frame display:NO];
-        _mask.frame = self.contentView.bounds;
-        _mask.contents = (__bridge id)mask.CGImage;
+        _blur.layer.mask.frame = self.contentView.bounds;
+        _blur.layer.mask.contents = (__bridge id)mask.CGImage;
+        _blur.needsDisplay = YES; // Refresh the radius mask even for a same-size flyout move.
         _shadowGradient.frame = self.contentView.bounds;
         _shadowGradient.contents = (__bridge id)shadow.CGImage;
         [CATransaction commit];

@@ -17,7 +17,7 @@ On macOS 26 and later, both columns use the same soft, clear Liquid Glass with l
 
 Hovering brightens the active card while its flyout is open. Adjacent columns have an eight-point gap. The first card in the flyout lines up with the top of the hovered card. Longer lists scroll, and the flyout shifts up only if the first card would be cut off. Press Escape to close the menu.
 
-The main menu and flyouts share one click-through backdrop. A small blur softens details between cards and columns. A separate neutral shadow fades more gradually beyond the cards. Stats Menu tunes the blur when it recognizes AppKit’s effect layers. It keeps the system material when Reduce Transparency is enabled or the layer structure is unfamiliar.
+The main menu and flyouts share one click-through backdrop. The blur stays at full strength between cards and columns, then fades over 132 points beyond the panels. The same mask varies the blur radius and opacity where AppKit supports it. A separate neutral shadow softens the edges. The app falls back to a masked Gaussian blur if the variable filter is unavailable and keeps the system material for Reduce Transparency or unfamiliar layer structures.
 
 The footer opens macOS utilities. Control-click the readout to quit. Reopening the app opens its dropdown if macOS places its readout under the hidden-items chevron.
 
@@ -35,6 +35,10 @@ The battery overview uses the maximum capacity percentage reported by macOS. Its
 
 Flyouts open immediately using the most recent sample. Hardware scans run separately. The first menu snapshot can reuse readings from the previous ten seconds. The menu pings `1.1.1.1` up to once every 30 seconds while open. The network panel reads interface configuration, Wi-Fi statistics from CoreWLAN, VPN connection time, and per-process rates from nettop. It requests the public IP and country for each available IP family from Cloudflare over HTTPS. The battery health and Bluetooth helpers run on demand.
 
-The short charts retain 89 samples. The longer charts average observations into fixed-size buckets for five time windows from one hour to 30 days. Menu bar metrics, disk activity, and swap accumulate while the Mac is awake. Detailed hardware metrics accumulate while their panels are open. History starts with this app's observations and is saved locally every 15 minutes and on normal quit under `~/Library/Application Support/Stats Menu`.
+The short charts retain 89 samples. The longer charts average observations into fixed-size buckets for five time windows from one hour to 30 days. Menu bar metrics, disk activity, and swap accumulate while the display is awake. Detailed hardware metrics accumulate while their panels are open. History is saved locally every 15 minutes and on normal quit under `~/Library/Application Support/Stats Menu`.
+
+Battery history also uses power notifications while the display sleeps. On launch and after a pause of at least 30 seconds, Stats Menu checks the Mac’s local power log in the background for missing readings from the past day. It reads only timestamps, charge levels, and power source, and preserves existing samples. The log is optional and its format can change with macOS.
+
+The compact and expanded battery charts show 69 and 96 bars respectively. Lighter bars interpolate gaps of up to a day between known readings. Gray bars indicate an unknown power source. Estimates appear only in the chart. Longer gaps and periods outside the available history stay blank.
 
 The app uses AppKit, Core Text, Metal, IOKit, System Configuration, and the system IOReport library. The hardware readers follow the SMC and IOReport interfaces used by [macmon](https://github.com/vladkens/macmon) and the [M4 sensor map in Stats](https://github.com/exelban/stats/blob/master/Modules/Sensors/values.swift).
