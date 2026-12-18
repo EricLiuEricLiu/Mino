@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <IOKit/ps/IOPowerSources.h>
+#import <ServiceManagement/ServiceManagement.h>
 #import "Dashboard.h"
 #import "MenuSurface.h"
 
@@ -370,8 +371,34 @@ static BOOL needsSectionSample(Section s) {
 }
 @end
 
-int main(void) {
+// Registration is explicit so a later launch or update respects changes in System Settings.
+static int loginItem(BOOL enable) {
+    SMAppService *service = SMAppService.mainAppService;
+    NSError *error = nil;
+    SMAppServiceStatus initial = service.status;
+    if (enable && (initial == SMAppServiceStatusNotRegistered || initial == SMAppServiceStatusNotFound))
+        [service registerAndReturnError:&error];
+    if (service.status == SMAppServiceStatusEnabled) {
+        puts("Mino is enabled at login.");
+        return 0;
+    }
+    if (service.status == SMAppServiceStatusRequiresApproval) {
+        fputs("Allow Mino in System Settings > General > Login Items & Extensions.\n", stderr);
+        return 2;
+    }
+    if (error)
+        fprintf(stderr, "%s\n", error.description.UTF8String);
+    else
+        fprintf(stderr, "Mino is not registered at login (status %ld).\n", (long)service.status);
+    return 1;
+}
+
+int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        if (argc == 2 && !strcmp(argv[1], "--enable-login"))
+            return loginItem(YES);
+        if (argc == 2 && !strcmp(argv[1], "--login-status"))
+            return loginItem(NO);
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         __attribute__((objc_precise_lifetime)) AppDelegate *delegate = [AppDelegate new];

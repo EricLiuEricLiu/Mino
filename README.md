@@ -11,7 +11,11 @@ make test
 make run
 ```
 
-The build produces `build/Mino.app`. Click the readout to open the combined menu. Hover over a card to open its detailed panel. Move sideways into the panel to inspect individual cores, network interfaces, temperature sensors, and history charts. Graphs have a time-range selector. Battery and AirPods open the power overview. Hover over the rings for adapter and battery health details or the small chart for charge history. Disk opens the volume list and activity overview. Hover over a disk for its capacity ring or the activity graph for read and write history. Click a capacity ring to open that volume in Finder.
+The development build runs from `build/Mino.app`. To install the app in `~/Applications` and open it automatically when you sign in, run `make login`. To update the installed copy without changing your login preference, run `make install`, then quit and reopen the installed app.
+
+Manage startup in **System Settings → General → Login Items & Extensions**. Mino only requests registration when you run `make login`. To check the current status, run `~/Applications/Mino.app/Contents/MacOS/Mino --login-status`. No separate helper runs at login.
+
+Click the readout to open the combined menu. Hover over a card to open its detailed panel. Move sideways into the panel to inspect individual cores, network interfaces, temperature sensors, and history charts. Graphs have a time-range selector. Battery and AirPods open the power overview. Hover over the rings for adapter and battery health details or the small chart for charge history. Disk opens the volume list and activity overview. Hover over a disk for its capacity ring or the activity graph for read and write history. Click a capacity ring to open that volume in Finder.
 
 On macOS 26 and later, both columns use the same soft, clear Liquid Glass with light text and colored graphs. Earlier macOS versions use the system menu material.
 
