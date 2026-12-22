@@ -1,5 +1,6 @@
 #import "Readout.h"
 #import "Dashboard.h"
+#import "TideGraph.h"
 #import "MenuSurface.h"
 #import <sqlite3.h>
 #import <unistd.h>
@@ -51,6 +52,16 @@ static int checkHistory(void) {
     History *history = [[History alloc] initWithArchiveAtURL:url];
     [history add:@"CPU" first:10 second:2 time:t];
     [history add:@"CPU" first:30 second:6 time:t + 1];
+    NSData *recent = [history points:@"CPU" range:HistoryRecent time:t + 3];
+    CHECK(recent.length == 100 * sizeof(GraphPoint));
+    const GraphPoint *live = recent.bytes;
+    CHECK(live[98].first == 20 && live[98].second == 4 && isnan(live[99].first));
+    NSData *expired = [history points:@"CPU" range:HistoryRecent time:t + 300];
+    CHECK(isnan(((const GraphPoint *)expired.bytes)[0].first));
+    CHECK(tideDirection(Battery, 31, 35) == TideGain && tideDirection(Battery, 31, 30) == TideLoss);
+    CHECK(tideDirection(Disk, 21, 23) == TideGain && tideDirection(Disk, 22, 21) == TideLoss);
+    CHECK(tideDirection(Sensors, 52, 50) == TideGain && tideDirection(Sensors, 50, 51) == TideLoss);
+    CHECK(tideDirection(Sensors, 53, 53.04) == TideSteady && tideDirection(Disk, NAN, 2) == TideSteady);
     SystemSample sample = {.cpu = -1,
                            .hasSwap = YES,
                            .swapUsed = 3,
@@ -176,8 +187,9 @@ static int checkMemoryRing(NSView *view) {
     for (NSInteger y = 0; y < bitmap.pixelsHigh; y++)
         for (NSInteger x = 0; x < bitmap.pixelsWide; x++) {
             NSColor *pixel = [[bitmap colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
-            if (pixel.alphaComponent > .75 && pixel.blueComponent - pixel.redComponent > .6 &&
-                pixel.blueComponent - pixel.greenComponent > .3) {
+            // Isolate the sky-blue arc from the white text and dark glass across display profiles.
+            if (pixel.alphaComponent > .75 && pixel.blueComponent - pixel.redComponent > .40 &&
+                pixel.blueComponent - pixel.greenComponent > .20) {
                 minX = MIN(minX, x);
                 maxX = MAX(maxX, x);
                 minY = MIN(minY, y);
@@ -301,6 +313,14 @@ static NSView *hoverPanel(NSView *canvas, CGFloat x, CGFloat y) {
     return [(NSScrollView *)menuChild(canvas.window).contentView documentView];
 }
 
+static NSEvent *pointerEvent(NSView *canvas, NSRect row, NSEventType type, NSEventModifierFlags flags) {
+    NSPoint point = [canvas convertPoint:NSMakePoint(NSMidX(row), NSMidY(row)) toView:nil];
+    return [NSEvent mouseEventWithType:type location:point modifierFlags:flags
+                             timestamp:NSProcessInfo.processInfo.systemUptime
+                          windowNumber:canvas.window.windowNumber context:nil
+                           eventNumber:0 clickCount:0 pressure:0];
+}
+
 static int checkFlyouts(SystemSample sample, BatterySample battery) {
     Dashboard *dashboard = [Dashboard new];
     dashboard.archive = [History new];
@@ -352,6 +372,7 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
               battery:battery
               history:[NSData dataWithBytes:&sample length:sizeof(sample)]
               details:d];
+    [parent setContentSize:dashboard.preferredContentSize];
     NSRect visible = NSScreen.mainScreen.visibleFrame;
     [parent setFrameTopLeftPoint:NSMakePoint(NSMaxX(visible) - NSWidth(parent.frame), NSMaxY(visible))];
     [parent orderBack:nil];
@@ -366,43 +387,49 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         NSGlassEffectView *glass = (NSGlassEffectView *)firstSubviewOfClass(canvas, NSGlassEffectView.class);
         CHECK(glass && glass.style == NSGlassEffectViewStyleClear && !glass.tintColor);
     }
-    NSArray *controls = canvas.accessibilityChildren;
-    CHECK([[controls.lastObject accessibilityLabel] isEqual:menuAppName()]);
-    CHECK([[controls[Launchers] accessibilityLabel] hasSuffix:menuAppName()]);
+    NSArray *ids = @[@(CPU), @(GPU), @(Memory), @(Network), @(Battery), @(Disk), @(Sensors)];
+    NSArray *children = canvas.accessibilityChildren;
+    CHECK(children.count == ids.count + 2);
+    CHECK([[children.lastObject accessibilityLabel] isEqual:menuAppName()]);
+    NSSegmentedControl *period = children[ids.count];
+    CHECK(period.segmentCount == 3 && period.selectedSegment == 1);
+    CHECK([canvas hitTest:[period convertPoint:NSMakePoint(NSMidX(period.bounds), NSMidY(period.bounds))
+                                        toView:canvas.superview]] == period);
+    NSDictionary *controls = [NSDictionary dictionaryWithObjects:[children subarrayWithRange:NSMakeRange(0, ids.count)]
+                                                        forKeys:ids];
     NSMenuItem *quit = [menuAppCommands() itemAtIndex:0];
     CHECK([quit.title isEqual:[@"Quit " stringByAppendingString:menuAppName()]]);
     CHECK(quit.action == @selector(terminate:) && [quit.keyEquivalent isEqual:@"q"]);
-    for (Section section = Network; section < Launchers; section++) {
+    for (NSNumber *number in ids) {
+        Section section = number.integerValue;
         if (section == Memory || section == GPU) {
-            NSRect row = [controls[section] accessibilityFrameInParentSpace];
-            NSPoint point = [canvas convertPoint:NSMakePoint(NSMidX(row), NSMinY(row) + 8) toView:nil];
-            NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
-                                               location:point
-                                          modifierFlags:0
-                                              timestamp:NSProcessInfo.processInfo.systemUptime
-                                           windowNumber:parent.windowNumber
-                                                context:nil
-                                            eventNumber:0
-                                             clickCount:0
-                                               pressure:0];
-            [canvas mouseMoved:move];
+            NSRect row = [controls[number] accessibilityFrameInParentSpace];
+            [canvas mouseMoved:pointerEvent(canvas, row, NSEventTypeMouseMoved, NSEventModifierFlagOption)];
+            NSRect top = NSInsetRect(canvas.visibleRect, 8, 8);
+            CHECK(checkAlignment(canvas, top, menuChild(parent)) == 0);
+            [canvas mouseMoved:pointerEvent(canvas, row, NSEventTypeMouseMoved, 0)];
+            CHECK(checkAlignment(canvas, row, menuChild(parent)) == 0);
             CHECK(canvas.highlightedSection == (NSUInteger)section);
             NSWindow *hovered = menuChild(parent);
             CHECK(hovered.visible);
             CHECK(NSWidth(hovered.frame) == (section == Memory ? 270 : 272));
         }
-        CHECK([controls[section] accessibilityPerformPress]);
+        CHECK([controls[number] accessibilityPerformPress]);
         NSWindow *flyout = menuChild(parent);
         CHECK(flyout.visible && !flyout.hasShadow && parent.childWindows.count == 2);
         [flyout.contentView layoutSubtreeIfNeeded];
         CHECK(!flyout.keyWindow && !parent.keyWindow);
         CHECK(canvas.highlightedSection == (NSUInteger)section);
-        NSRect row = [controls[section] accessibilityFrameInParentSpace];
+        NSRect row = [controls[number] accessibilityFrameInParentSpace];
         CHECK(checkAlignment(canvas, row, flyout) == 0);
         CHECK(checkBackdrop(background, parent) == 0);
         NSView *detail = [(NSScrollView *)flyout.contentView documentView];
         CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) >= 170);
         NSString *summary = panelText(detail);
+        if (section == CPU || section == GPU) {
+            CHECK([summary hasPrefix:section == CPU ? @"CPU" : @"GPU"]);
+            CHECK([summary containsString:@"Load"] && [summary containsString:@"Uptime"]);
+        }
         if (section == Memory) {
             CHECK(checkMemoryRing(detail) == 0);
             CHECK([summary containsString:@"3.0 GB of 4.0 GB"]);
@@ -412,7 +439,11 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
                     CHECK([panelText(hoverPanel(detail, 42, y)) containsString:@"Swap"]);
                 }
         }
-        if (section == Battery || section == Accessories) {
+        if (section == Battery) {
+            CHECK([summary containsString:@"AirPods Pro"]);
+            CHECK(period.selectedSegment == 2);
+            period.selectedSegment = 0;
+            CHECK([period sendAction:period.action to:period.target]);
             CHECK([summary containsString:@"Automatic"] &&
                   [summary containsString:@"Using Significant Energy"]);
             CHECK([summary containsString:@"85%"]);
@@ -431,7 +462,8 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
             CHECK([panelText(hoverPanel(detail, 50, 85)) containsString:@"1.5 GB"]);
             CHECK([panelText(hoverPanel(detail, 50, 142)) containsString:@"Disk Activity"]);
         }
-        if (section == Network || section == Ping) {
+        if (section == Network) {
+            CHECK([summary containsString:@"Ping"]);
             CHECK([summary containsString:@"192.0.2.1"] && [summary containsString:@"2001:db8::1"]);
             NSString *wifi = panelText(hoverPanel(detail, 38, 179));
             CHECK([wifi containsString:@"37 dB"] && [wifi containsString:@"255.255.255.0"]);
@@ -466,11 +498,22 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     }
     [dashboard dismissFlyouts];
     CHECK(canvas.highlightedSection == NSNotFound);
+    NSRect batteryRect = [controls[@(Battery)] accessibilityFrameInParentSpace];
+    NSRect cpuRect = [controls[@(CPU)] accessibilityFrameInParentSpace];
+    [canvas mouseDown:pointerEvent(canvas, batteryRect, NSEventTypeLeftMouseDown, 0)];
+    [canvas mouseMoved:pointerEvent(canvas, cpuRect, NSEventTypeMouseMoved, 0)];
+    CHECK(canvas.highlightedSection == Battery);
+    [canvas mouseMoved:pointerEvent(canvas, NSMakeRect(25, 30, 40, 20), NSEventTypeMouseMoved, 0)];
+    CHECK(canvas.highlightedSection == NSNotFound && period.selectedSegment == 0);
+    [canvas mouseMoved:pointerEvent(canvas, cpuRect, NSEventTypeMouseMoved, 0)];
+    CHECK(canvas.highlightedSection == CPU && period.selectedSegment == 1);
+    [dashboard dismissFlyouts];
     [parent setFrameTopLeftPoint:NSMakePoint(NSMinX(visible), NSMaxY(visible))];
-    CHECK([controls[Network] accessibilityPerformPress]);
+    CHECK([controls[@(Battery)] accessibilityPerformPress] && period.selectedSegment == 0);
+    CHECK([controls[@(Network)] accessibilityPerformPress]);
     NSWindow *right = menuChild(parent);
     CHECK(NSMinX(right.frame) > NSMinX(parent.frame));
-    CHECK(checkAlignment(canvas, [controls[Network] accessibilityFrameInParentSpace], right) == 0);
+    CHECK(checkAlignment(canvas, [controls[@(Network)] accessibilityFrameInParentSpace], right) == 0);
     [dashboard dismissFlyouts];
     CHECK(parent.childWindows.count == 1 && background.visible);
     CHECK(checkBackdrop(background, parent) == 0);

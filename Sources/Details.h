@@ -30,6 +30,7 @@ typedef NS_ENUM(NSInteger, Section) {
 NSString *elapsedDescription(NSTimeInterval seconds);
 
 @interface Details : NSObject
+- (void)readVolumeCapacity;
 @property HardwareSample hardware;
 @property(copy) NSArray<ProcessRow *> *processes, *gpuProcesses, *memoryProcesses;
 @property(copy) NSArray<ProcessRow *> *diskProcesses, *energyProcesses, *energyApps;

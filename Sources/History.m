@@ -1,8 +1,9 @@
 #import "History.h"
 #import <sqlite3.h>
 
-enum { Count = 160, Ranges = 5 };
-static const int seconds[Ranges] = {3600, 43200, 86400, 604800, 2592000};
+enum { Count = 160, Ranges = HistoryRecent, RecentCount = 100 };
+static const int seconds[] = {3600, 43200, 86400, 604800, 2592000, 300};
+static int binCount(NSUInteger index) { return index == HistoryRecent ? RecentCount : Count; }
 typedef struct {
     int64_t slot;
     float first, second;
@@ -11,9 +12,13 @@ typedef struct {
 @interface Series : NSObject {
   @public
     Bucket bins[Ranges][Count];
+    Bucket recent[RecentCount];
 }
 @end
 @implementation Series
+- (Bucket *)buckets:(NSUInteger)range {
+    return range == HistoryRecent ? recent : bins[range];
+}
 @end
 @implementation History {
     NSMutableDictionary<NSString *, Series *> *_series;
@@ -89,9 +94,10 @@ typedef struct {
         series = [Series new];
         _series[key] = series;
     }
-    for (NSUInteger r = 0; r < Ranges; r++) {
-        int64_t slot = floor(time * Count / seconds[r]);
-        Bucket *bin = &series->bins[r][slot % Count];
+    for (NSUInteger r = 0; r <= HistoryRecent; r++) {
+        int n = binCount(r);
+        int64_t slot = floor(time * n / seconds[r]);
+        Bucket *bin = [series buckets:r] + slot % n;
         if (bin->slot != slot)
             *bin = (Bucket){.slot = slot};
         bin->first += first;
@@ -100,18 +106,20 @@ typedef struct {
     }
 }
 - (NSData *)points:(NSString *)key range:(NSUInteger)index time:(NSTimeInterval)time {
-    if (index >= Ranges)
+    if (index > HistoryRecent)
         return nil;
     Series *series = _series[key];
-    NSMutableData *data = [NSMutableData dataWithLength:Count * sizeof(GraphPoint)];
+    int n = binCount(index);
+    Bucket *bins = [series buckets:index];
+    NSMutableData *data = [NSMutableData dataWithLength:n * sizeof(GraphPoint)];
     GraphPoint *points = data.mutableBytes;
-    int64_t last = floor(time * Count / seconds[index]);
-    for (int i = 0; i < Count; i++) {
+    int64_t last = floor(time * n / seconds[index]);
+    for (int i = 0; i < n; i++) {
         points[i] = (GraphPoint){NAN, NAN};
-        int64_t slot = last - Count + 1 + i;
+        int64_t slot = last - n + 1 + i;
         if (!series || slot < 0)
             continue;
-        Bucket b = series->bins[index][slot % Count];
+        Bucket b = bins[slot % n];
         if (b.samples && b.slot == slot)
             points[i] = (GraphPoint){b.first / b.samples, b.second / b.samples};
     }
@@ -165,16 +173,17 @@ typedef struct {
         _series[@"Battery"] = target;
     }
     // Each range wraps independently. Never replace a live reading or a newer slot.
-    for (NSUInteger r = 0; r < Ranges; r++)
-        for (NSUInteger i = 0; i < Count; i++) {
-            Bucket b = source->bins[r][i], *dest = &target->bins[r][i];
+    for (NSUInteger r = 0; r <= HistoryRecent; r++)
+        for (int i = 0; i < binCount(r); i++) {
+            Bucket b = [source buckets:r][i], *dest = [target buckets:r] + i;
             if (b.samples && (!dest->samples || dest->slot < b.slot))
                 *dest = b;
         }
 }
 
 - (NSData *)chargeBars:(NSUInteger)count range:(NSUInteger)index time:(NSTimeInterval)time {
-    if (!count || count > Count || index >= Ranges)
+    NSUInteger buckets = binCount(index);
+    if (!count || count > buckets || index > HistoryRecent)
         return nil;
     NSData *data = [self points:@"Battery" range:index time:time];
     const GraphPoint *values = data.bytes;
@@ -185,7 +194,7 @@ typedef struct {
         // Give each input bucket the same weight, regardless of how often it was sampled.
         double ac = 0, battery = 0;
         NSUInteger n = 0;
-        for (NSUInteger j = i * Count / count; j < (i + 1) * Count / count; j++) {
+        for (NSUInteger j = i * buckets / count; j < (i + 1) * buckets / count; j++) {
             if (!isfinite(values[j].first))
                 continue;
             ac += values[j].first;

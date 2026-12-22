@@ -9,6 +9,9 @@ typedef struct {
     double first, second;
 } GraphPoint;
 
+// The dashboard's live window is separate from the five persisted history ranges.
+enum { HistoryHour = 0, HistoryDay = 2, HistoryRecent = 5 };
+
 typedef NS_ENUM(uint8_t, ChargeSource) { ChargeUnplugged, ChargePlugged, ChargeUnknown };
 typedef struct {
     double percent;

@@ -55,13 +55,19 @@ static const uint32_t graphicsKeys[] = {'Tg05', 'Tg1V', 'Tg2g', 'Tg3i'};
     double _temperatures[18];
 }
 
-- (instancetype)init {
+- (instancetype)initForTemperature {
     if ((self = [super init])) {
         io_service_t smc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"));
         if (smc) {
             IOServiceOpen(smc, mach_task_self(), 0, &_smc);
             IOObjectRelease(smc);
         }
+    }
+    return self;
+}
+
+- (instancetype)init {
+    if ((self = [self initForTemperature])) {
         io_service_t pmgr = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("pmgr"));
         if (pmgr) {
             _states =
@@ -290,6 +296,12 @@ static const uint32_t graphicsKeys[] = {'Tg05', 'Tg1V', 'Tg2g', 'Tg3i'};
     return values;
 }
 
+- (double)cpuTemperature {
+    double efficiency = [self readTemperatures:efficiencyKeys count:4 into:_temperatures];
+    double performance = [self readTemperatures:performanceKeys count:10 into:_temperatures + 4];
+    return isfinite(performance) ? performance : efficiency;
+}
+
 - (HardwareSample)sample {
     double fan = NAN;
     for (int i = 0; i < 2; i++) {
@@ -304,10 +316,8 @@ static const uint32_t graphicsKeys[] = {'Tg05', 'Tg1V', 'Tg2g', 'Tg3i'};
     for (NSUInteger i = 0; i < _states.length / 8; i++)
         maximum = fmax(maximum, states[i * 2] / 1e9);
     double frequency = [self gpuFrequency];
-    double efficiency = [self readTemperatures:efficiencyKeys count:4 into:_temperatures];
-    double performance = [self readTemperatures:performanceKeys count:10 into:_temperatures + 4];
+    double cpu = [self cpuTemperature];
     double graphics = [self readTemperatures:graphicsKeys count:4 into:_temperatures + 14];
-    double cpu = isfinite(performance) ? performance : efficiency;
     return (HardwareSample){cpu, graphics, fan, frequency, maximum, _fps, _cpuGHz};
 }
 @end

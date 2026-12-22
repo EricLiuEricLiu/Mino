@@ -15,15 +15,30 @@ The development build runs from `build/Mino.app`. To install the app in `~/Appli
 
 Manage startup in **System Settings → General → Login Items & Extensions**. Mino only requests registration when you run `make login`. To check the current status, run `~/Applications/Mino.app/Contents/MacOS/Mino --login-status`. No separate helper runs at login.
 
-Click the readout to open the combined menu. Hover over a card to open its detailed panel. Move sideways into the panel to inspect individual cores, network interfaces, temperature sensors, and history charts. Graphs have a time-range selector. Battery and AirPods open the power overview. Hover over the rings for adapter and battery health details or the small chart for charge history. Disk opens the volume list and activity overview. Hover over a disk for its capacity ring or the activity graph for read and write history. Click a capacity ring to open that volume in Finder.
+## Tide
 
-On macOS 26 and later, both columns use the same soft, clear Liquid Glass with light text and colored graphs. Earlier macOS versions use the system menu material.
+Click the two-line readout to open Tide. Hover over a row to change the large chart and open the details beside it. Click a row to hold its selection while moving up to the 5m, 1h, or 24h control. Each row remembers its interval until you close the menu. The deeper history charts retain all five intervals from one hour to 30 days.
 
-Hovering brightens the active card while its flyout is open. Adjacent columns have an eight-point gap. The first card in the flyout lines up with the top of the hovered card. Longer lists scroll, and the flyout shifts up only if the first card would be cut off. Press Escape to close the menu.
+Details normally align with the hovered row. Hold Option as you move over a row to align the panel with the top of Tide instead. This gives longer lists more space. Move sideways into the panel to explore individual readings.
+
+| Row | Details |
+| --- | --- |
+| CPU and GPU | The hovered processor appears first. Explore individual cores, processes, load averages, and uptime. |
+| Memory | Inspect pressure, memory usage, process footprints, paging, and swap. |
+| Network | Check transfers, ping, interfaces, addresses, and per-process rates. Hover over an interface for connection details. |
+| Battery | Hover over the rings for adapter and battery health details, the small chart for charge history, or connected AirPods for their levels. |
+| Storage | Hover over a volume for its capacity ring or the activity graph for read and write history. Click a capacity ring to open that volume in Finder. |
+| Thermals | Inspect temperatures, power, current, voltage, and frequency. Hover over a temperature or power reading for its history. |
+
+The large charts use green for increasing charge, more available space, and cooling. Coral shows draining, space used, and warming. Gray marks steady values. The colored segments show the direction of a change, independent of any alert threshold.
+
+Both columns use a dark blue gradient over clear Liquid Glass on macOS 26 and later, or over system menu material on earlier versions.
+
+The active row brightens while its panel is open. Adjacent columns have an eight-point gap. Longer lists scroll, and the panel shifts up if its first card would be cut off. Press Escape to close the menu.
 
 The main menu and flyouts share one click-through backdrop. The blur stays at full strength between cards and columns, then fades over 132 points beyond the panels. The same mask varies the blur radius and opacity where AppKit supports it. A separate neutral shadow softens the edges. The app falls back to a masked Gaussian blur if the variable filter is unavailable and keeps the system material for Reduce Transparency or unfamiliar layer structures.
 
-The footer opens macOS utilities. Control-click the readout to quit. Reopening the app opens its dropdown if macOS places its readout under the hidden-items chevron.
+The small M at the bottom opens macOS utilities and Quit Mino. You can also Control-click the readout to quit. Reopening the app opens its dropdown if macOS places its readout under the hidden-items chevron.
 
 ## Measurements
 
@@ -39,10 +54,10 @@ The battery overview uses the maximum capacity percentage reported by macOS. Its
 
 Flyouts open immediately using the most recent sample. Hardware scans run separately. The first menu snapshot can reuse readings from the previous ten seconds. The menu pings `1.1.1.1` up to once every 30 seconds while open. The network panel reads interface configuration, Wi-Fi statistics from CoreWLAN, VPN connection time, and per-process rates from nettop. It requests the public IP and country for each available IP family from Cloudflare over HTTPS. The battery health and Bluetooth helpers run on demand.
 
-The short charts retain 89 samples. The longer charts average observations into fixed-size buckets for five time windows from one hour to 30 days. Menu bar metrics, disk activity, and swap accumulate while the display is awake. Detailed hardware metrics accumulate while their panels are open. Mino saves history locally every 15 minutes and on normal quit. It keeps the original `~/Library/Application Support/Stats Menu` folder so existing charts carry over.
+The short detail charts retain 89 samples. Tide's five-minute interval uses 100 three-second buckets in memory. The longer charts average observations into fixed-size buckets for five time windows from one hour to 30 days. Menu bar metrics, disk activity, and swap accumulate while the display is awake. With the menu closed, the same timer schedules available storage and CPU temperature readings on a background queue about every 15 seconds. Full sensor scans run only when their panels are open. Mino saves the five longer ranges locally every 15 minutes and on normal quit. It keeps the original `~/Library/Application Support/Stats Menu` folder so existing charts carry over.
 
 Battery history also uses power notifications while the display sleeps. On launch and after a pause of at least 30 seconds, Mino checks the Mac’s local power log in the background for missing readings from the past day. It reads only timestamps, charge levels, and power source, and preserves existing samples. The log is optional and its format can change with macOS.
 
-The compact and expanded battery charts show 69 and 96 bars respectively. Lighter bars interpolate gaps of up to a day between known readings. Gray bars indicate an unknown power source. Estimates appear only in the chart. Longer gaps and periods outside the available history stay blank.
+The battery detail charts show 69 and 96 bars. The blue stripe marks external power and dashes indicate an unknown power source. Lighter bars interpolate gaps of up to a day between known readings. Estimates appear only in the chart. Longer gaps and periods outside the available history stay blank.
 
 The app uses AppKit, Core Text, Metal, IOKit, System Configuration, and the system IOReport library. The hardware readers follow the SMC and IOReport interfaces used by [macmon](https://github.com/vladkens/macmon) and the [M4 sensor map in Stats](https://github.com/exelban/stats/blob/master/Modules/Sensors/values.swift).

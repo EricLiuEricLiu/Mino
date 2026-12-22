@@ -1,9 +1,10 @@
 #import "Dashboard.h"
+#import "TideGraph.h"
 #import "Flyout.h"
 #import "MenuDrawing.h"
 #import "MenuSurface.h"
 
-static const CGFloat dashboardWidth = 301;
+static const CGFloat dashboardWidth = 364;
 static NSString *fmt(double number, NSString *suffix) {
     return isfinite(number) && number >= 0 ? [NSString stringWithFormat:@"%.0f%@", number, suffix] : @"—";
 }
@@ -39,7 +40,7 @@ static void lineRow(NSString *left, NSString *right, NSRect row) {
         ceil([left sizeWithAttributes:@{NSFontAttributeName : menuFont(12)}].width);
     NSRect title, value;
     NSDivideRect(row, &title, &value, leftWidth + 4, NSMinXEdge);
-    text(left, title, 12, primarySeries(), NSTextAlignmentLeft);
+    text(left, title, 12, tideColor(CPU), NSTextAlignmentLeft);
     text(right, value, 12, NSColor.labelColor, NSTextAlignmentRight);
 }
 static void bar(NSRect rect, double fraction) {
@@ -133,7 +134,7 @@ static void drawHistory(NSData *data, Section section, NSSize size) {
 }
 static NSString *pageForSection(Section section) {
     NSArray *pages = @[
-        @"Network", @"Network", @"CPU", @"CPU", @"Memory", @"Battery", @"Disk", @"Sensors", @"CPU", @"CPU",
+        @"Network", @"Network", @"CPU", @"GPU", @"Memory", @"Battery", @"Disk", @"Sensors", @"CPU", @"CPU",
         @"Battery"
     ];
     return pages[section];
@@ -160,170 +161,189 @@ static NSString *pageForSection(Section section) {
 - (void)refresh;
 @end
 
+static const Section rows[] = { CPU, GPU, Memory, Network, Battery, Disk, Sensors };
+static const NSUInteger ranges[] = { HistoryRecent, HistoryHour, HistoryDay };
+static const CGFloat rowsTop = 211, rowHeight = 40, sheetInset = 8;
+
+static NSString *rowName(Section section) {
+    switch (section) {
+    case Disk: return @"Storage";
+    case Sensors: return @"Thermals";
+    default: return pageForSection(section);
+    }
+}
+
+static NSImage *minoMark(void) {
+    return [NSImage imageWithSize:NSMakeSize(20, 16) flipped:YES drawingHandler:^BOOL(NSRect rect) {
+        (void)rect;
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path moveToPoint:NSMakePoint(2, 12)];
+        [path lineToPoint:NSMakePoint(6, 4)];
+        [path curveToPoint:NSMakePoint(8.4, 4.3) controlPoint1:NSMakePoint(6.6, 2.7)
+             controlPoint2:NSMakePoint(8.2, 3)];
+        [path lineToPoint:NSMakePoint(9.7, 11.5)];
+        [path curveToPoint:NSMakePoint(12.1, 11.6) controlPoint1:NSMakePoint(10, 13)
+             controlPoint2:NSMakePoint(11.5, 13)];
+        [path lineToPoint:NSMakePoint(15.4, 4)];
+        [path curveToPoint:NSMakePoint(17.6, 4.3) controlPoint1:NSMakePoint(16, 2.7)
+             controlPoint2:NSMakePoint(17.5, 2.9)];
+        [path lineToPoint:NSMakePoint(18, 12)];
+        path.lineCapStyle = NSLineCapStyleRound;
+        path.lineWidth = 2.2;
+        [[NSColor colorWithWhite:1 alpha:.72] setStroke];
+        [path stroke];
+        return YES;
+    }];
+}
+
 @implementation DashboardCanvas {
-    NSMutableArray<NSValue *> *_rects;
-    NSArray<NSString *> *_accessoryNames;
+    NSRect _rects[Launchers];
+    NSInteger _period[Launchers];
     NSCache<NSNumber *, NSImage *> *_icons;
-    NSMutableArray<NSButton *> *_launchers;
+    NSArray<NSImage *> *_symbols;
+    NSButton *_logo;
+    NSSegmentedControl *_range;
+    NSView *_sheet;
     Flyout *_flyout;
-    Section _reported;
-    NSString *_target;
+    Section _reported, _selected, _hovered;
     NSTrackingArea *_tracking;
-    NSInteger _hovered;
+    BOOL _pinned, _alignAtTop;
 }
 - (instancetype)initWithFrame:(NSRect)rect {
     if ((self = [super initWithFrame:rect])) {
-        _hovered = NoSection;
-        _reported = NoSection;
-        _launchers = [NSMutableArray array];
-        NSArray *utilityNames =
-            @[ @"Activity Monitor", @"Console", @"Terminal", @"System Information", menuAppName() ];
-        for (NSString *name in utilityNames) {
-            NSURL *url = [NSURL fileURLWithPath:[@"/System/Applications/Utilities"
-                                                    stringByAppendingPathComponent:
-                                                        [name stringByAppendingPathExtension:@"app"]]];
-            BOOL ownMenu = [name isEqual:menuAppName()];
-            NSImage *icon = ownMenu ? [NSImage imageWithSystemSymbolName:@"chart.bar.xaxis"
-                                                accessibilityDescription:name]
-                                    : [NSWorkspace.sharedWorkspace iconForFile:url.path];
-            NSButton *button = [NSButton buttonWithImage:icon target:self action:@selector(launch:)];
-            button.bordered = NO;
-            button.imagePosition = NSImageOnly;
-            button.imageScaling = NSImageScaleProportionallyDown;
-            button.toolTip = name;
-            button.accessibilityLabel = name;
-            button.identifier = name;
-            [_launchers addObject:button];
-        }
+        self.unified = YES;
+        _hovered = _reported = NoSection;
+        _selected = CPU;
         _icons = [NSCache new];
         _icons.countLimit = 32;
+        NSArray *names = @[ @"cpu", @"cube", @"memorychip", @"arrow.up.arrow.down", @"battery.75",
+                            @"internaldrive", @"thermometer.medium" ];
+        NSMutableArray *symbols = [NSMutableArray array];
+        for (NSUInteger i = 0; i < names.count; i++) {
+            Section s = rows[i];
+            _period[s] = s == Battery ? 2 : (s == Disk || s == Sensors ? 0 : 1);
+            _rects[s] = NSMakeRect(16, rowsTop + i * rowHeight, dashboardWidth - 32, rowHeight);
+            NSImage *image = [NSImage imageWithSystemSymbolName:names[i] accessibilityDescription:nil];
+            NSImageSymbolConfiguration *config =
+                [NSImageSymbolConfiguration configurationWithPaletteColors:@[tideColor(s)]];
+            [symbols addObject:[image imageWithSymbolConfiguration:config] ?: NSImage.new];
+        }
+        _symbols = symbols;
+        [self setFrameSize:NSMakeSize(dashboardWidth, rowsTop + names.count * rowHeight + 49)];
+        _sheet = [self contentForSection:0 frame:NSInsetRect(self.bounds, sheetInset, sheetInset)];
+        _range = [NSSegmentedControl segmentedControlWithLabels:@[ @"5m", @"1h", @"24h" ]
+                                                  trackingMode:NSSegmentSwitchTrackingSelectOne
+                                                        target:self action:@selector(selectPeriod:)];
+        _range.accessibilityLabel = @"Chart interval";
+        _range.controlSize = NSControlSizeSmall;
+        _range.selectedSegment = _period[_selected];
+        _range.frame = NSMakeRect(NSWidth(_sheet.bounds) - 135, 12, 119, 24);
+        [_sheet addSubview:_range];
+        _logo = [NSButton buttonWithImage:minoMark() target:self action:@selector(launch:)];
+        _logo.bordered = NO;
+        _logo.toolTip = [menuAppName() stringByAppendingString:@" menu"];
+        _logo.accessibilityLabel = menuAppName();
+        _logo.frame = NSMakeRect(NSMidX(_sheet.bounds) - 19, NSHeight(_sheet.bounds) - 34, 38, 29);
+        [_sheet addSubview:_logo];
     }
     return self;
 }
-- (NSArray<NSString *> *)sectionInfo:(Section)section {
-    Details *d = self.details;
-    uint64_t ram = NSProcessInfo.processInfo.physicalMemory;
-    switch (section) {
-    case NoSection:
-        return @[ menuAppName(), @"" ];
-    case Network:
-        return @[
-            @"Network", [NSString stringWithFormat:@"Upload %@\nDownload %@", self.fields[0], self.fields[1]]
-        ];
-    case Ping:
-        return @[ @"Ping", [NSString stringWithFormat:@"1.1.1.1   %@", d.latency ?: @"—"] ];
-    case CPU:
-        return @[
-            @"CPU", [NSString stringWithFormat:@"User %@   System %@\nTemperature %@",
-                                               fmt(_sample.user, @"%"), fmt(_sample.kernel, @"%"),
-                                               fmt(d ? d.hardware.cpuTemperature : NAN, @"°C")]
-        ];
-    case GPU:
-        return @[
-            @"GPU",
-            [NSString stringWithFormat:@"Utilization %@\nMemory %@\nFrequency %@", self.fields[3],
-                                       memorySize(_sample.gpuBytes),
-                                       d && isfinite(d.hardware.gpuGHz)
-                                           ? [NSString stringWithFormat:@"%.2f GHz", d.hardware.gpuGHz]
-                                           : @"—"]
-        ];
-    case Memory: {
-        NSMutableString *lines = [NSMutableString
-            stringWithFormat:@"App %@\nWired %@\nCompressed %@\nInstalled %@",
-                             memorySize(_sample.appMemory * ram), memorySize(_sample.wiredMemory * ram),
-                             memorySize(_sample.compressedMemory * ram), memorySize(ram)];
-        for (ProcessRow *row in d.memoryProcesses)
-            [lines appendFormat:@"\n%@   %@", row.name, memorySize(row.bytes)];
-        return @[ @"Memory", lines ];
+- (void)selectPeriod:(NSSegmentedControl *)control {
+    _period[_selected] = control.selectedSegment;
+    _sheet.needsDisplay = YES;
+}
+- (NSString *)valueFor:(Section)s {
+    switch (s) {
+    case CPU: return _fields[2];
+    case GPU: return _fields[3];
+    case Memory: return _fields[4];
+    case Network: return _fields[1];
+    case Battery: return _fields[6];
+    case Disk: return _details.capacity ? storage(_details.available) : @"—";
+    case Sensors: return fmt(_details ? _details.hardware.cpuTemperature : NAN, @"°C");
+    default: return @"—";
     }
+}
+- (NSString *)metricTitle:(Section)s {
+    switch (s) {
+    case CPU: return @"Processor";
+    case GPU: return @"Graphics";
+    case Memory: return @"Memory pressure";
+    case Network: return @"Download";
+    case Disk: return @"Available storage";
+    case Sensors: return @"CPU temperature";
+    default: return rowName(s);
+    }
+}
+- (NSArray<NSString *> *)facts {
+    Details *d = _details;
+    HardwareSample h = d ? d.hardware : (HardwareSample){NAN, NAN, NAN, NAN, NAN, NAN, NAN};
+    switch (_selected) {
+    case CPU:
+        return @[ @"Clock", isfinite(h.cpuGHz) ? [NSString stringWithFormat:@"%.2f GHz", h.cpuGHz] : @"—",
+                  @"CPU die", fmt(h.cpuTemperature, @"°C") ];
+    case GPU:
+        return @[ @"Frame rate", fmt(h.fps, @" FPS"), @"GPU die", fmt(h.gpuTemperature, @"°C") ];
+    case Memory: {
+        uint64_t total = NSProcessInfo.processInfo.physicalMemory;
+        double used = _sample.appMemory + _sample.wiredMemory + _sample.compressedMemory;
+        return @[ @"Used", used >= 0 ? memorySize(total * used) : @"—", @"Installed", memorySize(total) ];
+    }
+    case Network:
+        return @[ @"Upload", _fields[0], @"Ping", d.latency ?: @"—" ];
     case Battery:
-        return @[
-            @"Battery", [NSString stringWithFormat:@"%@   %@\nCycles %@\nVoltage %.2f V", self.fields[6],
-                                                   batteryStatus(_battery), d.power[@"CycleCount"] ?: @"—",
-                                                   [d.power[@"Voltage"] doubleValue] / 1000]
-        ];
+        return @[ @"", batteryStatus(_battery), @"Health",
+                  d.batteryHealth ? fmt(d.batteryHealth.doubleValue, @"%") : @"—" ];
     case Disk:
-        return @[
-            @"Disk", [NSString stringWithFormat:@"%@ available of %@\nData read %@\nData written %@",
-                                                storage(d.available), storage(d.capacity),
-                                                _sample.hasDisk ? storage(_sample.readBytes) : @"—",
-                                                _sample.hasDisk ? storage(_sample.writtenBytes) : @"—"]
-        ];
+        return @[ @"Used", d.capacity ? storage(d.usedBytes) : @"—",
+                  @"Capacity", d.capacity ? storage(d.capacity) : @"—" ];
     case Sensors:
-        return @[
-            @"Sensors", [NSString stringWithFormat:@"CPU %@   GPU %@   Fans %@",
-                                                   fmt(d ? d.hardware.cpuTemperature : NAN, @"°"),
-                                                   fmt(d ? d.hardware.gpuTemperature : NAN, @"°"),
-                                                   fmt(d ? d.hardware.fanPercent : NAN, @"%")]
-        ];
-    case Load:
-        return @[ @"Load averages", d.load ?: @"—" ];
-    case Uptime:
-        return @[ @"Uptime", d.uptime ?: @"—" ];
-    case Accessories:
-        return @[ @"Bluetooth batteries", [_accessoryNames componentsJoinedByString:@", "] ];
-    case Launchers:
-        return @[ @"Utilities", [[_launchers valueForKey:@"identifier"] componentsJoinedByString:@", "] ];
+        return @[ @"GPU die", fmt(h.gpuTemperature, @"°C"), @"Fans", fmt(h.fanPercent, @"%") ];
+    default:
+        return @[];
     }
 }
 - (void)refresh {
-    _accessoryNames =
-        [_details.accessories.allKeys sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
-    CGFloat gpuRows = MIN(3, _details.gpuProcesses.count);
-    CGFloat heights[] = {
-        100, 42, 120, 95 + gpuRows * 17, 112, 40, 42, 88, 25, 25, (_accessoryNames.count ? 90 : 0), 34};
-    _rects = [NSMutableArray array];
-    [self removeAllToolTips];
+    _sheet.needsDisplay = YES;
     NSMutableArray *accessibility = [NSMutableArray array];
-    CGFloat y = 8;
-    NSView *footer = nil;
-    for (Section s = Network; s <= Launchers; s++) {
-        NSRect rect = NSMakeRect(8, y, dashboardWidth - 16, heights[s]);
-        NSView *section = [self contentForSection:s frame:rect];
-        if (s == Launchers)
-            footer = section;
-        [_rects addObject:[NSValue valueWithRect:rect]];
-        if (!heights[s])
-            continue;
-
-        NSArray *info = [self sectionInfo:s];
-        SectionButton *element = [SectionButton
-            accessibilityElementWithRole:s == Launchers ? NSAccessibilityGroupRole : NSAccessibilityButtonRole
-                                   frame:NSZeroRect
-                                   label:[info componentsJoinedByString:@". "]
-                                  parent:self];
+    __weak DashboardCanvas *weakSelf = self;
+    for (NSUInteger i = 0; i < _symbols.count; i++) {
+        Section s = rows[i];
+        NSRect rect = _rects[s];
+        NSString *label = [NSString stringWithFormat:@"%@, %@, %@", rowName(s), [self metricTitle:s],
+                           [self valueFor:s]];
+        SectionButton *element = [SectionButton accessibilityElementWithRole:NSAccessibilityButtonRole
+            frame:NSZeroRect label:label parent:self];
         element.accessibilityEnabled = YES;
-        if (s != Launchers) {
-            __weak DashboardCanvas *weakSelf = self;
-            element.press = ^BOOL {
-                DashboardCanvas *canvas = weakSelf;
-                if (!canvas || !canvas.window.visible)
-                    return NO;
-                canvas->_hovered = s;
-                canvas->_target = pageForSection(s);
-                [canvas scrollRectToVisible:rect];
-                [canvas showSection:s];
-                return YES;
-            };
-        }
+        element.press = ^BOOL {
+            DashboardCanvas *canvas = weakSelf;
+            if (!canvas.window.visible)
+                return NO;
+            canvas->_alignAtTop = canvas->_pinned = NO;
+            [canvas scrollRectToVisible:rect];
+            [canvas showSection:s];
+            return YES;
+        };
         element.accessibilityFrameInParentSpace = rect;
         [accessibility addObject:element];
-        y += heights[s] + 7;
     }
-    [self finishSections:_rects.count];
-    for (NSUInteger i = 0; i < _launchers.count; i++) {
-        if (_launchers[i].superview != footer)
-            [footer addSubview:_launchers[i]];
-        _launchers[i].frame = NSMakeRect(7 + i * 61, 5, 26, 24);
-    }
-    [accessibility addObjectsFromArray:_launchers];
+    [accessibility addObjectsFromArray:@[_range, _logo]];
     self.accessibilityChildren = accessibility;
-    [self setFrameSize:NSMakeSize(dashboardWidth, y)];
     if (_flyout.panel.visible)
         [self showSection:_hovered];
 }
 - (void)launch:(NSButton *)button {
-    [self launchName:button.identifier sender:button];
+    NSMenu *menu = menuAppCommands();
+    [menu insertItem:NSMenuItem.separatorItem atIndex:0];
+    for (NSString *name in @[ @"System Information", @"Terminal", @"Console", @"Activity Monitor" ]) {
+        NSMenuItem *item = [menu insertItemWithTitle:name action:@selector(openUtility:)
+                                      keyEquivalent:@"" atIndex:0];
+        item.target = self;
+    }
+    [menu popUpMenuPositioningItem:nil atLocation:NSZeroPoint inView:button];
+}
+- (void)openUtility:(NSMenuItem *)item {
+    [self launchName:item.title sender:self];
 }
 - (void)launchName:(NSString *)name sender:(NSView *)button {
     if ([name isEqual:menuAppName()]) {
@@ -360,8 +380,10 @@ static NSString *pageForSection(Section section) {
 }
 - (void)hideSection {
     self.highlightedSection = NSNotFound;
+    _pinned = _alignAtTop = NO;
+    if (_hovered != NoSection)
+        _sheet.needsDisplay = YES;
     _hovered = NoSection;
-    _target = nil;
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [_flyout dismiss];
     [self report:NoSection];
@@ -386,33 +408,41 @@ static NSString *pageForSection(Section section) {
 - (void)mouseEntered:(NSEvent *)event {
     [self mouseMoved:event];
 }
+- (Section)rowAtPoint:(NSPoint)point {
+    for (NSUInteger i = 0; i < _symbols.count; i++)
+        if (NSPointInRect(point, _rects[rows[i]]))
+            return rows[i];
+    return NoSection;
+}
 - (void)mouseMoved:(NSEvent *)event {
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
-    Section section = NoSection;
-    for (Section i = Network; i < Launchers; i++)
-        if (NSPointInRect(point, _rects[i].rectValue)) {
-            section = i;
-            break;
-        }
+    Section section = [self rowAtPoint:point];
+    BOOL alignAtTop = (event.modifierFlags & NSEventModifierFlagOption) != 0;
     if (section == NoSection) {
-        if (NSPointInRect(point, _rects[Launchers].rectValue))
+        // Keep the flyout open while crossing the side margin to its window.
+        if (point.y < rowsTop || point.y >= NSMaxY(_rects[Sensors]))
             [self hideSection];
-        return;
+    } else if (!_pinned && (section != _hovered || alignAtTop != _alignAtTop)) {
+        _alignAtTop = alignAtTop;
+        [self showSection:section];
     }
-    NSString *page = pageForSection(section);
-    if (section == _hovered && [_target isEqual:page])
-        return;
-    _hovered = section;
-    _target = page;
-    [self showSection:section];
 }
 - (void)mouseDown:(NSEvent *)event {
-    [self mouseMoved:event];
+    Section s = [self rowAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
+    if (s == NoSection)
+        return;
+    // Hold a clicked row while the pointer travels over other rows to the chart.
+    _pinned = s != _hovered || !_pinned;
+    _alignAtTop = (event.modifierFlags & NSEventModifierFlagOption) != 0;
+    [self showSection:s];
 }
 - (void)showSection:(Section)section {
     if (section < 0 || section >= Launchers || !self.window.visible)
         return;
+    _selected = _hovered = section;
     self.highlightedSection = section;
+    _range.selectedSegment = _period[section];
+    _sheet.needsDisplay = YES;
     if (!_flyout) {
         _flyout = [Flyout new];
         __weak DashboardCanvas *weakSelf = self;
@@ -426,16 +456,18 @@ static NSString *pageForSection(Section section) {
             [weakSelf scheduleExit];
         };
     }
-    NSRect anchor = [self.window convertRectToScreen:[self convertRect:_rects[section].rectValue toView:nil]];
+    NSRect anchor = [self.window convertRectToScreen:[self convertRect:_rects[section] toView:nil]];
+    if (_alignAtTop)
+        anchor.origin.y = NSMaxY(self.window.frame) - sheetInset - NSHeight(anchor);
     _flyout.battery = _battery;
     _flyout.shortHistory = _history;
-    [_flyout presentPage:_target
+    [_flyout presentPage:pageForSection(section)
                       at:anchor
                   parent:self.window
                  details:_details
                   sample:_sample
                  history:_archive];
-    [self report:section == Accessories ? Battery : section == Ping ? Network : section];
+    [self report:section];
 }
 - (void)graph:(BOOL)network inRect:(NSRect)rect {
     [NSGraphicsContext saveGraphicsState];
@@ -451,7 +483,7 @@ static NSString *pageForSection(Section section) {
     if (!icon) {
         icon = [NSRunningApplication runningApplicationWithProcessIdentifier:row.pid].icon;
         if (!icon)
-            icon = [NSImage imageWithSystemSymbolName:@"app" accessibilityDescription:nil];
+            icon = menuSymbol(@"app");
         if (icon)
             [_icons setObject:icon forKey:key];
     }
@@ -587,7 +619,7 @@ static NSString *pageForSection(Section section) {
             double percent = level ? level.doubleValue : NAN;
             gauge(x, y + 52, 60, @"", nil, 13, percent / 100, 0, 0);
             text(fmt(percent, @"%"), NSMakeRect(x - 24, y + 35, 48, 18), 13, label, NSTextAlignmentCenter);
-            NSImage *icon = [NSImage imageWithSystemSymbolName:symbols[i] accessibilityDescription:names[i]];
+            NSImage *icon = menuSymbol(symbols[i]);
             drawMenuIcon(icon, NSMakeRect(x - 9, y + 53, 18, 16));
         }
         break;
@@ -596,8 +628,97 @@ static NSString *pageForSection(Section section) {
         break;
     }
 }
+- (void)drawHeader:(NSRect)frame time:(NSTimeInterval)time {
+    CGFloat x = NSMinX(frame) + 19, y = NSMinY(frame), right = NSMaxX(frame) - 19;
+    NSColor *dim = [NSColor colorWithWhite:1 alpha:.68];
+    text([self metricTitle:_selected], NSMakeRect(x, y + 16, 165, 22), 14,
+         tideColor(_selected), NSTextAlignmentLeft);
+    NSString *value = [self valueFor:_selected];
+    NSUInteger end = [value rangeOfCharacterFromSet:
+        [[NSCharacterSet characterSetWithCharactersInString:@"0123456789.,"] invertedSet]].location;
+    if (!end || end == NSNotFound)
+        end = value.length;
+    NSString *number = [value substringToIndex:end];
+    NSString *unit = [[value substringFromIndex:end] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    CGFloat size = 42;
+    while (size > 26) {
+        CGFloat width = [number sizeWithAttributes:@{NSFontAttributeName:menuFont(size)}].width +
+                        [unit sizeWithAttributes:@{NSFontAttributeName:menuFont(size * .53)}].width;
+        if (width <= 162)
+            break;
+        size--;
+    }
+    NSFont *font = [NSFont systemFontOfSize:size weight:NSFontWeightSemibold];
+    NSDictionary *style = @{ NSFontAttributeName:font, NSForegroundColorAttributeName:NSColor.whiteColor };
+    [number drawAtPoint:NSMakePoint(x - 1, y + 77 - font.ascender) withAttributes:style];
+    NSFont *suffix = menuFont(size * .53);
+    [unit drawAtPoint:NSMakePoint(x + [number sizeWithAttributes:style].width + 2, y + 77 - suffix.ascender)
+        withAttributes:@{ NSFontAttributeName:suffix, NSForegroundColorAttributeName:menuSecondaryLabel() }];
+    NSArray *facts = self.facts;
+    for (NSUInteger i = 0; i < facts.count; i += 2) {
+        NSString *reading = facts[i + 1];
+        CGFloat w = ceil([reading sizeWithAttributes:@{ NSFontAttributeName:menuFont(12) }].width);
+        w = MIN(w + 2, 144);
+        CGFloat top = y + 44 + i * 9.5;
+        text(facts[i], NSMakeRect(right - 156, top, 150 - w, 17), 12, dim, NSTextAlignmentRight);
+        text(reading, NSMakeRect(right - w, top, w, 17), 12, NSColor.whiteColor, NSTextAlignmentRight);
+    }
+    NSInteger segment = _period[_selected];
+    NSRect chart = NSMakeRect(x - 2, y + 91, right - x + 4, 77);
+    [[NSColor colorWithWhite:1 alpha:.10] setFill];
+    for (NSUInteger i = 0; i <= 3; i++)
+        NSRectFillUsingOperation(NSMakeRect(x, round(NSMinY(chart) + i * NSHeight(chart) / 3),
+                                            right - x, .5), NSCompositingOperationSourceOver);
+    drawTideGraph(_archive, _selected, ranges[segment], time, chart, NO);
+    text((@[ @"5m ago", @"1h ago", @"24h ago" ])[segment], NSMakeRect(x, y + 174, 53, 16),
+         10.5, dim, NSTextAlignmentLeft);
+    text(@"Now", NSMakeRect(right - 32, y + 174, 32, 16), 10.5, dim, NSTextAlignmentRight);
+    NSArray *legend = _selected == Disk ? @[ @"Freed", @"Used" ] :
+                      _selected == Sensors ? @[ @"Cooling", @"Warming" ] :
+                      _selected == Battery ? @[ @"Charging", @"Draining" ] : nil;
+    if (legend) {
+        NSArray *labels = @[ legend[0], @"Steady", legend[1] ];
+        for (NSUInteger i = 0; i < labels.count; i++) {
+            CGFloat start = NSMidX(frame) - 90 + i * 67;
+            dot(start, y + 177, tideChangeColor(i == 0 ? TideGain : i == 1 ? TideSteady : TideLoss));
+            text(labels[i], NSMakeRect(start + 11, y + 174, 55, 16), 10.5, dim, NSTextAlignmentLeft);
+        }
+    }
+}
 - (void)drawSectionAtIndex:(NSUInteger)index inFrame:(NSRect)frame {
-    [self drawSection:(Section)index inRect:frame];
+    (void)index;
+    NSTimeInterval time = NSDate.date.timeIntervalSince1970;
+    [self drawHeader:frame time:time];
+    for (NSUInteger i = 0; i < _symbols.count; i++) {
+        Section s = rows[i];
+        NSRect r = _rects[s];
+        CGFloat x = NSMinX(r), y = NSMidY(r), right = NSMaxX(r);
+        NSColor *tone = tideColor(s);
+        if (s == _selected) {
+            [[tone colorWithAlphaComponent:s == _hovered ? .22 : .14] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 0, 1) xRadius:12 yRadius:12] fill];
+        }
+        drawMenuIcon(_symbols[i], NSMakeRect(x + 11, y - 8, 18, 16));
+        text(rowName(s), NSMakeRect(x + 38, y - 9, 90, 19), 13,
+             s == _selected ? tone : NSColor.whiteColor, NSTextAlignmentLeft);
+        NSRect spark = NSMakeRect(right - 188, y - 11, 82, 22);
+        if (s == Disk && _details.capacity) {
+            NSRect track = NSInsetRect(spark, 2, 8);
+            [[tone colorWithAlphaComponent:.2] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:track xRadius:3 yRadius:3] fill];
+            track.size.width *= MIN(1, (double)_details.usedBytes / _details.capacity);
+            [tone setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:track xRadius:3 yRadius:3] fill];
+        } else {
+            NSUInteger range = s == Battery ? HistoryDay : s == Sensors ? HistoryRecent : HistoryHour;
+            drawTideGraph(_archive, s, range, time, spark, YES);
+        }
+        text([self valueFor:s], NSMakeRect(right - 104, y - 9, 92, 19), 13,
+             s == _selected ? tone : NSColor.whiteColor, NSTextAlignmentRight);
+    }
+    [[NSColor colorWithWhite:1 alpha:.13] setFill];
+    NSRectFillUsingOperation(NSMakeRect(NSMinX(frame) + 18, NSMaxY(frame) - 37, NSWidth(frame) - 36, .5),
+                             NSCompositingOperationSourceOver);
 }
 
 @end

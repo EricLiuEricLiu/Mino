@@ -13,6 +13,7 @@ NSMenu *menuAppCommands(void);
 @end
 
 @interface MenuCanvas : NSView
+@property(nonatomic) BOOL unified;
 @property(nonatomic) NSUInteger highlightedSection;
 - (NSView *)contentForSection:(NSUInteger)index frame:(NSRect)frame;
 - (void)finishSections:(NSUInteger)count;

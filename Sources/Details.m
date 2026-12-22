@@ -25,6 +25,16 @@
 @implementation MountedDisk
 @end
 @implementation Details
+- (void)readVolumeCapacity {
+    NSDictionary *volume = [[NSURL fileURLWithPath:@"/"] resourceValuesForKeys:@[
+        NSURLVolumeNameKey, NSURLVolumeTotalCapacityKey, NSURLVolumeAvailableCapacityKey,
+        NSURLVolumeAvailableCapacityForImportantUsageKey
+    ] error:nil];
+    self.rawFree = [volume[NSURLVolumeAvailableCapacityKey] unsignedLongLongValue];
+    self.diskName = volume[NSURLVolumeNameKey] ?: @"Macintosh HD";
+    self.capacity = [volume[NSURLVolumeTotalCapacityKey] unsignedLongLongValue];
+    self.available = MAX(self.rawFree, [volume[NSURLVolumeAvailableCapacityForImportantUsageKey] unsignedLongLongValue]);
+}
 - (uint64_t)purgeableBytes {
     return self.available - MIN(self.rawFree, self.available);
 }
@@ -455,12 +465,7 @@ static void diskHealth(Details *d) {
     }
     d.gpuBudget = _gpuBudget;
     [self readProcesses:d section:section];
-    NSURL *root = [NSURL fileURLWithPath:@"/"];
-    NSDictionary *volume = [root resourceValuesForKeys:@[
-        NSURLVolumeNameKey, NSURLVolumeTotalCapacityKey, NSURLVolumeAvailableCapacityKey,
-        NSURLVolumeAvailableCapacityForImportantUsageKey
-    ]
-                                                 error:nil];
+    [d readVolumeCapacity];
     struct attrlist attrs = {.bitmapcount = ATTR_BIT_MAP_COUNT,
                              .volattr = ATTR_VOL_INFO | ATTR_VOL_SPACEUSED};
     struct __attribute__((packed)) {
@@ -469,11 +474,6 @@ static void diskHealth(Details *d) {
     } used = {0};
     if (getattrlist("/System/Volumes/Data", &attrs, &used, sizeof(used), 0) == 0 && used.bytes > 0)
         d.dataUsed = used.bytes;
-    d.rawFree = [volume[NSURLVolumeAvailableCapacityKey] unsignedLongLongValue];
-    d.diskName = volume[NSURLVolumeNameKey] ?: @"Macintosh HD";
-    d.capacity = [volume[NSURLVolumeTotalCapacityKey] unsignedLongLongValue];
-    d.available =
-        MAX(d.rawFree, [volume[NSURLVolumeAvailableCapacityForImportantUsageKey] unsignedLongLongValue]);
     double averages[3];
     d.load = getloadavg(averages, 3) == 3
                  ? [NSString stringWithFormat:@"%.2f %.2f %.2f", averages[0], averages[1], averages[2]]

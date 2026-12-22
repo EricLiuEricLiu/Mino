@@ -31,6 +31,8 @@ static void powerSourceChanged(void *context) { [(__bridge AppDelegate *)context
     NSTimeInterval _detailsDate;
     Details *_details;
     DetailsReader *_reader;
+    Hardware *_thermometer;
+    NSTimeInterval _lastTrend;
     dispatch_queue_t _worker;
     NSUInteger _session;
     BOOL _collecting;
@@ -150,8 +152,36 @@ static BOOL needsSectionSample(Section s) {
     });
 }
 
+- (void)recordTrends:(Details *)d temperature:(double)temperature at:(NSTimeInterval)t {
+    if (d.capacity)
+        [_archive add:@"Free Storage" first:d.available / 1e9 second:0 time:t];
+    if (temperature > 0)
+        [_archive add:@"CPU Temperature" first:temperature second:0 time:t];
+}
+
+// Sample just these two values every fifth tick while closed. Leave the expensive
+// process lists, IOReport subscription and full sensor scan on the open-menu path.
+- (void)collectTrends {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (_lastTrend && now - _lastTrend < 14)
+        return;
+    _lastTrend = now;
+    dispatch_async(_worker, ^{
+        if (!self->_thermometer)
+            self->_thermometer = [[Hardware alloc] initForTemperature];
+        double temperature = self->_thermometer.cpuTemperature;
+        Details *volume = [Details new];
+        [volume readVolumeCapacity];
+        NSTimeInterval timestamp = NSDate.date.timeIntervalSince1970;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self recordTrends:volume temperature:temperature at:timestamp];
+        });
+    });
+}
+
 - (void)recordDetails:(Details *)d section:(Section)section {
     double t = NSDate.date.timeIntervalSince1970;
+    [self recordTrends:d temperature:d.hardware.cpuTemperature at:t];
     if ([d.latency hasSuffix:@"ms"])
         [_archive add:@"Ping" first:d.latency.doubleValue second:0 time:t];
     if (d.load.length && ![d.load isEqual:@"—"])
@@ -308,6 +338,8 @@ static BOOL needsSectionSample(Section s) {
     if (_panel.visible) {
         [self updateDashboard];
         [self collectDetails];
+    } else {
+        [self collectTrends];
     }
     [self render];
 }

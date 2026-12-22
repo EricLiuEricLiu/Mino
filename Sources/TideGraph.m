@@ -1,0 +1,185 @@
+#import "TideGraph.h"
+
+static NSColor *rgb(unsigned int hex) {
+    return [NSColor colorWithSRGBRed:(hex >> 16) / 255.0 green:((hex >> 8) & 255) / 255.0
+                                blue:(hex & 255) / 255.0 alpha:1];
+}
+
+NSColor *tideColor(Section section) {
+    switch (section) {
+    case CPU: return rgb(0x84bdff);
+    case GPU: return rgb(0xc5a3ff);
+    case Memory: return rgb(0x75e3da);
+    case Network: return rgb(0x80d2ff);
+    case Battery: return rgb(0x7ee3ab);
+    case Disk: return rgb(0xffc17c);
+    case Sensors: return rgb(0xff998c);
+    default: return NSColor.secondaryLabelColor;
+    }
+}
+
+TideDirection tideDirection(Section section, double previous, double current) {
+    double delta = current - previous;
+    if (!isfinite(delta) || fabs(delta) < (section == Disk ? .001 : .1))
+        return TideSteady;
+    if (section == Sensors)
+        delta = -delta;
+    return delta > 0 ? TideGain : TideLoss;
+}
+
+NSColor *tideChangeColor(TideDirection direction) {
+    switch (direction) {
+    case TideGain: return tideColor(Battery);
+    case TideLoss: return tideColor(Sensors);
+    case TideSteady: return rgb(0x9cafca);
+    }
+}
+
+static NSString *series(Section s) {
+    switch (s) {
+    case CPU: return @"CPU";
+    case GPU: return @"GPU";
+    case Memory: return @"Memory Pressure";
+    case Network: return @"Network";
+    case Disk: return @"Free Storage";
+    case Sensors: return @"CPU Temperature";
+    default: return nil;
+    }
+}
+
+static void drawCharge(History *history, NSUInteger range, NSTimeInterval time, NSRect rect, BOOL mini) {
+    NSUInteger n = mini ? 30 : 96;
+    NSData *data = [history chargeBars:n range:range time:time];
+    const ChargeBar *bars = data.bytes;
+    if (!bars)
+        return;
+    CGFloat pitch = NSWidth(rect) / n;
+    double last = NAN;
+    for (NSUInteger i = 0; i < n; i++) {
+        double level = bars[i].percent;
+        TideDirection direction = tideDirection(Battery, last, level);
+        last = level;
+        if (!isfinite(level))
+            continue;
+        NSColor *color = mini ? tideColor(Battery) : tideChangeColor(direction);
+        if (bars[i].estimated)
+            color = [color colorWithAlphaComponent:.58];
+        [color setFill];
+        CGFloat h = MAX(1, NSHeight(rect) * level / 100);
+        CGFloat x = NSMinX(rect) + round(i * pitch);
+        CGFloat width = round((i + 1) * pitch) - round(i * pitch) - 1;
+        NSRectFillUsingOperation(NSMakeRect(x, NSMaxY(rect) - h, width, h), NSCompositingOperationSourceOver);
+    }
+}
+
+static void finishPath(NSBezierPath *path, NSRect rect, NSColor *color, BOOL mini) {
+    if (!path)
+        return;
+    if (path.elementCount == 1) {
+        NSPoint p = path.currentPoint;
+        [color setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(p.x - 2, p.y - 2, 4, 4)] fill];
+        return;
+    }
+    if (!mini) {
+        NSBezierPath *area = [path copy];
+        NSPoint start[3];
+        [path elementAtIndex:0 associatedPoints:start];
+        [area lineToPoint:NSMakePoint(path.currentPoint.x, NSMaxY(rect))];
+        [area lineToPoint:NSMakePoint(start[0].x, NSMaxY(rect))];
+        [area closePath];
+        [NSGraphicsContext saveGraphicsState];
+        [area addClip];
+        NSGradient *gradient = [[NSGradient alloc] initWithStartingColor:[color colorWithAlphaComponent:.38]
+                                                            endingColor:[color colorWithAlphaComponent:.015]];
+        [gradient drawFromPoint:rect.origin toPoint:NSMakePoint(NSMinX(rect), NSMaxY(rect)) options:0];
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    [color setStroke];
+    path.lineCapStyle = NSLineCapStyleRound;
+    path.lineJoinStyle = NSLineJoinStyleRound;
+    path.lineWidth = mini ? 1.25 : 2;
+    [path stroke];
+}
+
+void drawTideGraph(History *history, Section s, NSUInteger range, NSTimeInterval time,
+                   NSRect rect, BOOL mini) {
+    if (s == Battery) {
+        drawCharge(history, range, time, rect, mini);
+        return;
+    }
+    NSData *data = [history points:series(s) range:range time:time];
+    const GraphPoint *points = data.bytes;
+    NSUInteger n = data.length / sizeof(GraphPoint);
+    if (!n)
+        return;
+    double values[n], low = INFINITY, high = -INFINITY;
+    for (NSUInteger i = 0; i < n; i++) {
+        GraphPoint p = points[i];
+        values[i] = s == CPU ? p.first + p.second : s == Network ? p.second : p.first;
+        low = fmin(low, values[i]);
+        high = fmax(high, values[i]);
+    }
+    if (!isfinite(high))
+        return;
+    BOOL trend = s == Disk || s == Sensors;
+    if (trend) {
+        double pad = fmax((high - low) * .16, s == Disk ? .025 : 2);
+        low -= pad;
+        high += pad;
+    } else {
+        low = 0;
+        high = fmax(s == Network ? 1 : 20, high * 1.12);
+    }
+    // Sampling is sparser for storage and temperature while the menu is closed.
+    // Break the path at longer gaps so sleep never looks like a measured change.
+    NSUInteger gap = trend && range == HistoryRecent ? 7 : 2;
+    CGFloat dx = (NSWidth(rect) - 4) / (n - 1);
+    NSBezierPath *path = nil;
+    NSColor *color = tideColor(s);
+    NSPoint previous = NSZeroPoint;
+    NSUInteger last = 0;
+    CGFloat previousSlope = 0;
+    TideDirection direction = TideSteady;
+    for (NSUInteger i = 0; i < n; i++) {
+        if (!isfinite(values[i]))
+            continue;
+        CGFloat y = NSMaxY(rect) - 2 - (NSHeight(rect) - 4) * (values[i] - low) / (high - low);
+        NSPoint p = NSMakePoint(NSMinX(rect) + 2 + i * dx, y);
+        BOOL contiguous = path && i - last <= gap;
+        TideDirection next = contiguous && trend && !mini
+            ? tideDirection(s, values[last], values[i]) : TideSteady;
+        if (!contiguous || next != direction) {
+            if (!contiguous || path.elementCount > 1)
+                finishPath(path, rect, color, mini);
+            direction = next;
+            if (trend && !mini)
+                color = tideChangeColor(next);
+            path = [NSBezierPath bezierPath];
+            [path moveToPoint:contiguous ? previous : p];
+        }
+        if (contiguous) {
+            // Monotone tangents keep peaks at measured values, including at color changes.
+            CGFloat span = p.x - previous.x, slope = (p.y - previous.y) / span;
+            CGFloat endSlope = 0;
+            for (NSUInteger j = i + 1; j < n && j - i <= gap; j++) {
+                if (!isfinite(values[j]))
+                    continue;
+                CGFloat nextSlope = (values[i] - values[j]) * (NSHeight(rect) - 4) /
+                                    ((high - low) * (j - i) * dx);
+                if (slope * nextSlope > 0)
+                    endSlope = 2 * slope * nextSlope / (slope + nextSlope);
+                break;
+            }
+            [path curveToPoint:p
+                 controlPoint1:NSMakePoint(previous.x + span / 3, previous.y + span * previousSlope / 3)
+                 controlPoint2:NSMakePoint(p.x - span / 3, p.y - span * endSlope / 3)];
+            previousSlope = endSlope;
+        } else {
+            previousSlope = 0;
+        }
+        previous = p;
+        last = i;
+    }
+    finishPath(path, rect, color, mini);
+}

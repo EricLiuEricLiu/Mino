@@ -1,4 +1,5 @@
 #import "Flyout.h"
+#import "TideGraph.h"
 #import "Readout.h"
 #import "MenuDrawing.h"
 #import "MenuSurface.h"
@@ -233,8 +234,9 @@ typedef NS_ENUM(NSInteger, Kind) {
     for (Card *c in _cards) {
         NSView *section = [self contentForSection:index++ frame:NSMakeRect(8, y, w - 16, c.height)];
         BOOL chargeChart = c.kind == ChargeHistory || (c.kind == Chart && [c.title isEqual:@"Battery"]);
-        section.toolTip = chargeChart ? @"Lighter bars are estimates. Gray means the power source is unknown."
-                                      : nil;
+        section.toolTip = chargeChart ? @"Green shows charging, coral shows draining and gray shows steady charge. "
+                                         "Lighter bars are estimates. The blue stripe marks external power. "
+                                         "Dashes mark an unknown power source." : nil;
         if (c.kind == Disconnect) {
             if (!_disconnect) {
                 _disconnect = [NSButton buttonWithTitle:@"Disconnect" target:self action:@selector(utility:)];
@@ -309,7 +311,17 @@ typedef NS_ENUM(NSInteger, Kind) {
             [elements addObject:_range];
         }
         NSMutableArray *phrases = [NSMutableArray arrayWithObject:c.title ?: _page];
-        if (c.kind == BatteryRings) {
+        if (c.kind == Primary) {
+            switch (c.section) {
+            case CPU: phrases[0] = @"CPU"; break;
+            case GPU: phrases[0] = @"GPU"; break;
+            case Ping: phrases[0] = _details.latency ? [@"Ping " stringByAppendingString:_details.latency] : @"Ping"; break;
+            case Load: phrases[0] = [@"Load " stringByAppendingString:_details.load ?: @"—"]; break;
+            case Uptime: phrases[0] = [@"Uptime " stringByAppendingString:_details.uptime ?: @"—"]; break;
+            case Accessories: phrases[0] = @"AirPods Pro"; break;
+            default: break;
+            }
+        } else if (c.kind == BatteryRings) {
             BatterySample battery = self.owner.battery;
             [phrases addObject:battery.percent >= 0 ? units(battery.percent, @"%", 0) : @"—"];
             [phrases addObject:@"Health"];
@@ -366,9 +378,7 @@ static void progressBar(NSRect frame, double fraction) {
         label(i ? @"HEALTH" : @"BATTERY", NSMakeRect(x - 43, y + 66, 86, 16), 10.5, menuSecondaryLabel(),
               NSTextAlignmentCenter);
         if (!i && battery.externalPower) {
-            NSImage *plug =
-                [NSImage imageWithSystemSymbolName:battery.charging ? @"bolt.fill" : @"powerplug.fill"
-                          accessibilityDescription:nil];
+            NSImage *plug = menuSymbol(battery.charging ? @"bolt.fill" : @"powerplug.fill");
             drawMenuIcon(plug, NSMakeRect(x - 8, y + 21, 16, 12));
         }
     }
@@ -399,9 +409,13 @@ static void progressBar(NSRect frame, double fraction) {
         }
         if (!valid)
             continue;
+        if (bars[i].source == ChargeUnknown) {
+            [tideChangeColor(TideSteady) setFill];
+            NSRectFill(NSMakeRect(x, bottom + 7, step - 1, 2));
+        }
         CGFloat height = (NSHeight(rect) - 13) * bars[i].percent / 100;
-        NSColor *color = bars[i].source == ChargeUnknown ? NSColor.systemGrayColor
-                                                        : plugged ? primarySeries() : secondarySeries();
+        double previous = i ? bars[i - 1].percent : NAN;
+        NSColor *color = tideChangeColor(tideDirection(Battery, previous, bars[i].percent));
         [(bars[i].estimated ? [color colorWithAlphaComponent:.68] : color) setFill];
         NSRectFill(NSMakeRect(x, bottom - height, step - 1, height));
     }
@@ -490,7 +504,7 @@ static void progressBar(NSRect frame, double fraction) {
     CGFloat y = NSMinY(rect), w = NSWidth(self.bounds);
     if (c.title) {
         NSString *title = [c.title isEqual:@"Memory Pressure"] ? @"Pressure" : c.title;
-        label(title.uppercaseString, NSMakeRect(16, y + 5, w - 36, 17), 12, primarySeries(),
+        label(title, NSMakeRect(16, y + 5, w - 36, 17), 12, tideColor(CPU),
               NSTextAlignmentLeft);
         label(c.value, NSMakeRect(w / 2, y + 5, w / 2 - 16, 17), 12, NSColor.labelColor,
               NSTextAlignmentRight);
@@ -510,7 +524,7 @@ static void progressBar(NSRect frame, double fraction) {
     } else if (c.kind == UptimeCard) {
         CGFloat yy = y + 5;
         for (NSArray *r in c.rows) {
-            label([r[0] uppercaseString], NSMakeRect(16, yy, w - 32, 16), 12, primarySeries(),
+            label(r[0], NSMakeRect(16, yy, w - 32, 16), 12, tideColor(CPU),
                   NSTextAlignmentLeft);
             label(r[1], NSMakeRect(16, yy + 16, w - 32, 18), 12, NSColor.labelColor, NSTextAlignmentLeft);
             yy += 39;
@@ -539,14 +553,14 @@ static void progressBar(NSRect frame, double fraction) {
                 if (!image) {
                     image =
                         [NSRunningApplication runningApplicationWithProcessIdentifier:[icon intValue]].icon
-                            ?: [NSImage imageWithSystemSymbolName:@"app" accessibilityDescription:nil];
+                            ?: menuSymbol(@"app");
                     if (image)
                         [_icons setObject:image forKey:key];
                 }
                 drawMenuIcon(image, NSMakeRect(16, yy, 15, 15));
                 x = 35;
             } else if ([icon isKindOfClass:NSString.class]) {
-                NSImage *image = [NSImage imageWithSystemSymbolName:icon accessibilityDescription:nil];
+                NSImage *image = menuSymbol(icon);
                 drawMenuIcon(image, NSMakeRect(16, yy, 14, 14));
                 x = 35;
             }
@@ -812,10 +826,15 @@ static void progressBar(NSRect frame, double fraction) {
 }
 - (void)cpu:(Details *)d {
     _width = 272;
+    CGFloat gpuHeight = 95 + 17 * MIN(3, d.gpuProcesses.count);
+    BOOL gpuFirst = [_page isEqual:@"GPU"];
+    if (gpuFirst)
+        [self primary:GPU height:gpuHeight target:@"history/GPU"];
     [self primary:CPU height:120 target:@"history/CPU"];
     [self card:Cores height:106];
     [self processes:d.processes title:@"CPU Processes" section:CPU];
-    [self primary:GPU height:95 + 17 * MIN(3, d.gpuProcesses.count) target:@"history/GPU"];
+    if (!gpuFirst)
+        [self primary:GPU height:gpuHeight target:@"history/GPU"];
     [self primary:Load height:25 target:@"history/Load"];
     [self primary:Uptime height:25 target:@"Uptime"];
     [self card:Utilities height:33];
@@ -875,6 +894,7 @@ static void progressBar(NSRect frame, double fraction) {
                   [@"interface/" stringByAppendingString:bsd]
               ] ]];
     }
+    [self primary:Ping height:42 target:@"history/Ping"];
     NSMutableArray *publicRows = [NSMutableArray array];
     for (NSString *address in d.network[@"publicAddresses"])
         [publicRows addObject:row(address, @"")];

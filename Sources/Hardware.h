@@ -5,6 +5,8 @@ typedef struct {
 } HardwareSample;
 
 @interface Hardware : NSObject
+- (instancetype)initForTemperature;
+- (double)cpuTemperature;
 - (HardwareSample)sample;
 - (NSDictionary<NSString *, NSNumber *> *)temperatures;
 - (NSDictionary<NSString *, NSNumber *> *)powerReadings;

@@ -300,11 +300,15 @@ static id graduatedBlur(CALayer *layer, id blur, id mask) {
 @implementation SectionContent
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
-    if (_canvas.highlightedSection == _index) {
-        [[NSColor colorWithWhite:1 alpha:.24] setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:self.bounds
-                                        xRadius:sectionCornerRadius
-                                        yRadius:sectionCornerRadius] fill];
+    CGFloat radius = _canvas.unified ? 22 : sectionCornerRadius;
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:radius yRadius:radius];
+    NSGradient *wash = [[NSGradient alloc]
+        initWithStartingColor:[NSColor colorWithSRGBRed:.14 green:.21 blue:.31 alpha:.85]
+                  endingColor:[NSColor colorWithSRGBRed:.06 green:.11 blue:.19 alpha:.89]];
+    [wash drawInBezierPath:shape angle:62];
+    if (!_canvas.unified && _canvas.highlightedSection == _index) {
+        [[NSColor colorWithWhite:1 alpha:.16] setFill];
+        [shape fill];
     }
     // The shared renderers and hit targets use document coordinates, including while scrolling.
     [NSGraphicsContext saveGraphicsState];
@@ -365,16 +369,17 @@ static id graduatedBlur(CALayer *layer, id blur, id mask) {
             // Regular glass casts a shadow that gets cut off at the scroll view's bounds.
             glass.style = NSGlassEffectViewStyleClear;
             glass.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-            glass.cornerRadius = sectionCornerRadius;
+            glass.cornerRadius = self.unified ? 22 : sectionCornerRadius;
             glass.contentView = content;
             surface = glass;
         } else {
             NSVisualEffectView *frost = [[NSVisualEffectView alloc] initWithFrame:frame];
+            frost.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
             frost.blendingMode = NSVisualEffectBlendingModeWithinWindow;
             frost.material = NSVisualEffectMaterialMenu;
             frost.state = NSVisualEffectStateActive;
             frost.wantsLayer = YES;
-            frost.layer.cornerRadius = sectionCornerRadius;
+            frost.layer.cornerRadius = self.unified ? 22 : sectionCornerRadius;
             frost.layer.masksToBounds = YES;
             [frost addSubview:content];
             surface = frost;
