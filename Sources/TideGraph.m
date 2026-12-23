@@ -1,4 +1,5 @@
 #import "TideGraph.h"
+#import "MenuDrawing.h"
 
 static NSColor *rgb(unsigned int hex) {
     return [NSColor colorWithSRGBRed:(hex >> 16) / 255.0 green:((hex >> 8) & 255) / 255.0
@@ -47,12 +48,102 @@ static NSString *series(Section s) {
     }
 }
 
+void drawChargingIntervals(History *history, NSUInteger range, NSTimeInterval time, NSRect chart) {
+    NSData *data = [history points:@"Charging" range:range time:time];
+    const GraphPoint *points = data.bytes;
+    NSUInteger count = data.length / sizeof(GraphPoint);
+    NSColor *green = tideColor(Battery);
+    for (NSUInteger i = 0; i < count;) {
+        if (!(points[i].first > 0)) {
+            i++;
+            continue;
+        }
+        NSUInteger start = i;
+        while (i < count && points[i].first > 0)
+            i++;
+        CGFloat left = NSMinX(chart) + round(NSWidth(chart) * start / count);
+        CGFloat width = NSMinX(chart) + round(NSWidth(chart) * i / count) - left;
+        [[green colorWithAlphaComponent:.13] setFill];
+        NSRectFillUsingOperation(NSMakeRect(left, NSMinY(chart), width, NSHeight(chart)),
+                                 NSCompositingOperationSourceOver);
+        NSRect band = NSMakeRect(left, NSMaxY(chart) + 5, width, 3);
+        [green setFill];
+        if (width < 18) {
+            [[NSBezierPath bezierPathWithRoundedRect:band xRadius:1.5 yRadius:1.5] fill];
+            continue;
+        }
+        CGFloat side = (width - 8) / 2;
+        NSRect half = NSMakeRect(left, NSMinY(band), side, 3);
+        [[NSBezierPath bezierPathWithRoundedRect:half xRadius:1.5 yRadius:1.5] fill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(half, side + 8, 0) xRadius:1.5 yRadius:1.5] fill];
+        NSImage *bolt = [NSImage imageWithSystemSymbolName:@"bolt.fill" accessibilityDescription:nil];
+        bolt = [bolt imageWithSymbolConfiguration:
+                     [NSImageSymbolConfiguration configurationWithPaletteColors:@[green]]];
+        drawMenuIcon(bolt, NSMakeRect(NSMidX(band) - 5, NSMidY(band) - 6, 10, 12));
+    }
+}
+
+static NSDictionary *axisStyle(void) {
+    return @{ NSFontAttributeName:menuFont(10),
+              NSForegroundColorAttributeName:[NSColor colorWithWhite:1 alpha:.68] };
+}
+
+static NSRect drawBatteryScale(NSRect rect, NSArray<NSString *> *labels) {
+    rect.size.width -= 32;
+    NSDictionary *style = axisStyle();
+    for (NSUInteger i = 0; i < labels.count; i++) {
+        CGFloat y = NSMaxY(rect) - NSHeight(rect) * i / (labels.count - 1);
+        [[NSColor colorWithWhite:1 alpha:.12] setFill];
+        NSRectFillUsingOperation(NSMakeRect(NSMinX(rect), y, NSWidth(rect), .5), NSCompositingOperationSourceOver);
+        [labels[i] drawAtPoint:NSMakePoint(NSMaxX(rect) + 5, y - 6) withAttributes:style];
+    }
+    return rect;
+}
+
+void drawScreenOn(NSDictionary<NSNumber *, NSNumber *> *hours, NSTimeInterval time, NSRect rect) {
+    NSDictionary *style = axisStyle();
+    if (!hours.count) {
+        NSString *status = hours ? @"Screen history unavailable" : @"Checking screen history…";
+        [status drawAtPoint:NSMakePoint(NSMinX(rect), NSMinY(rect)) withAttributes:style];
+        return;
+    }
+    NSCalendar *calendar = NSCalendar.currentCalendar;
+    NSDate *hour;
+    [calendar rangeOfUnit:NSCalendarUnitHour startDate:&hour interval:NULL
+                  forDate:[NSDate dateWithTimeIntervalSince1970:time]];
+    rect.size.height -= 17;
+    rect = drawBatteryScale(rect, @[ @"0m", @"30m", @"60m" ]);
+    CGFloat step = NSWidth(rect) / 24, bottom = NSMaxY(rect);
+    // Align clock hours with the rolling 24-hour level chart, including the partial current hour.
+    CGFloat elapsed = (time - hour.timeIntervalSince1970) / 3600;
+    for (int i = 0; i < 24; i++) {
+        NSDate *date = [hour dateByAddingTimeInterval:(i - 23) * 3600];
+        CGFloat x = NSMinX(rect) + (i + 1 - elapsed) * step;
+        NSInteger h = [calendar component:NSCalendarUnitHour fromDate:date];
+        if (h % 3 == 0)
+            [[NSString stringWithFormat:@"%02ld", h] drawAtPoint:NSMakePoint(x, bottom + 4)
+                                                   withAttributes:style];
+        double seconds = hours[@(llround(date.timeIntervalSince1970))].doubleValue;
+        if (seconds > 0) {
+            CGFloat barHeight = MAX(1, NSHeight(rect) * seconds / 3600);
+            CGFloat width = MIN(step, NSMaxX(rect) - x);
+            NSRect bar = NSMakeRect(x + 1, bottom - barHeight, MAX(1, width - 2), barHeight);
+            [primarySeries() setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:2 yRadius:2] fill];
+        }
+    }
+}
+
 static void drawCharge(History *history, NSUInteger range, NSTimeInterval time, NSRect rect, BOOL mini) {
     NSUInteger n = mini ? 30 : 96;
     NSData *data = [history chargeBars:n range:range time:time];
     const ChargeBar *bars = data.bytes;
     if (!bars)
         return;
+    if (!mini) {
+        rect = drawBatteryScale(rect, @[ @"0%", @"50%", @"100%" ]);
+        drawChargingIntervals(history, range, time, rect);
+    }
     CGFloat pitch = NSWidth(rect) / n;
     double last = NAN;
     for (NSUInteger i = 0; i < n; i++) {

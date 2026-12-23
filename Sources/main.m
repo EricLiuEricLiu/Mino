@@ -3,6 +3,7 @@
 #import <ServiceManagement/ServiceManagement.h>
 #import "Dashboard.h"
 #import "MenuSurface.h"
+#import "BatteryAlert.h"
 
 @interface AppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 - (void)powerChanged;
@@ -10,11 +11,19 @@
 
 static void powerSourceChanged(void *context) { [(__bridge AppDelegate *)context powerChanged]; }
 
+static NSURL *powerLogURL(void) {
+    return [NSURL fileURLWithPath:@"/var/db/powerlog/Library/BatteryLife/CurrentPowerlog.PLSQL"];
+}
+
 @implementation AppDelegate {
     NSStatusItem *_item;
     Sampler *_sampler;
     SystemSample _system;
     BatterySample _battery;
+    BatterySample _lastVisiblePower;
+    BatteryAlert *_alert;
+    NSTimer *_alertTimer;
+    NSTimeInterval _alertStart;
     NSArray *_lastFields;
     ReadoutLayout _layout;
     NSTimer *_timer;
@@ -30,6 +39,7 @@ static void powerSourceChanged(void *context) { [(__bridge AppDelegate *)context
     History *_archive;
     Section _activeSection;
     NSTimeInterval _detailsDate;
+    NSTimeInterval _screenUsageDate;
     Details *_details;
     DetailsReader *_reader;
     Hardware *_thermometer;
@@ -43,6 +53,7 @@ static void powerSourceChanged(void *context) { [(__bridge AppDelegate *)context
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     (void)note;
     _sampler = [Sampler new];
+    _lastVisiblePower.percent = -1;
     NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:@"ReadoutLayout"];
     NSUInteger layout = saved ? [Readout.layoutNames indexOfObject:saved] : NSNotFound;
     _layout = layout == NSNotFound ? ReadoutClassic : (ReadoutLayout)layout;
@@ -129,16 +140,23 @@ static BOOL needsSectionSample(Section s) {
     NSUInteger session = _session;
     DetailsReader *existing = _reader;
     Section requested = _activeSection;
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    BOOL refreshScreen = requested == Battery && fabs(now - _screenUsageDate) >= 60;
     dispatch_async(_worker, ^{
         @autoreleasepool {
             DetailsReader *reader = existing ?: [DetailsReader new];
             Details *details = [reader readForSection:requested];
+            NSDictionary *hours = refreshScreen ? [History screenOnAtURL:powerLogURL() time:now] : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (session != self->_session)
                     return;
                 self->_collecting = NO;
                 self->_reader = reader;
                 self->_details = details;
+                if (hours) {
+                    self->_archive.screenOn = hours;
+                    self->_screenUsageDate = now;
+                }
                 self->_detailsDate = NSDate.date.timeIntervalSinceReferenceDate;
                 [self recordDetails:details section:requested];
                 [self updateDashboard];
@@ -338,6 +356,8 @@ static BOOL needsSectionSample(Section s) {
 }
 
 - (void)render {
+    if (_alert)
+        return;
     Readout *readout = [[Readout alloc] initWithSystem:_system battery:_battery];
     if ([readout.fields isEqual:_lastFields])
         return;
@@ -349,10 +369,54 @@ static BOOL needsSectionSample(Section s) {
     [_item.button setAccessibilityLabel:readout.accessibilityLabel];
 }
 
+- (void)clearAlert {
+    [_alertTimer invalidate];
+    _alertTimer = nil;
+    _alert = nil;
+    _lastFields = nil;
+}
+
+- (void)advanceAlert:(NSTimer *)timer {
+    (void)timer;
+    NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - _alertStart;
+    NSTimeInterval remaining = 5 - elapsed;
+    if (remaining <= 0) {
+        [self clearAlert];
+        [self render];
+        return;
+    }
+    // Animate only the entrance. The settled image needs no refresh until dismissal.
+    BOOL reduce = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    CGFloat progress = reduce ? 1 : MIN(1, elapsed / .9);
+    _item.button.image = [_alert imageWithWidth:_item.button.image.size.width progress:progress];
+    NSTimeInterval delay = progress < 1 ? 1.0 / 24 : remaining;
+    _alertTimer = [NSTimer timerWithTimeInterval:delay target:self selector:@selector(advanceAlert:)
+                                        userInfo:nil repeats:NO];
+    [NSRunLoop.mainRunLoop addTimer:_alertTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)samplePower {
+    BatterySample previous = _battery;
+    _battery = currentBattery();
+    if (previous.charging != _battery.charging || previous.externalPower != _battery.externalPower)
+        _lastFields = nil;
+    if (_displaySleeping || _battery.percent < 0)
+        return;
+    BatteryAlert *event = [BatteryAlert from:_lastVisiblePower to:_battery];
+    _lastVisiblePower = _battery;
+    if (event && _item.button.image) {
+        [self clearAlert];
+        _alert = event;
+        _alertStart = NSProcessInfo.processInfo.systemUptime;
+        [_item.button setAccessibilityLabel:event.title];
+        [self advanceAlert:nil];
+    }
+}
+
 - (void)powerChanged {
     if (_systemSleeping)
         return;
-    _battery = currentBattery();
+    [self samplePower];
     if (_displaySleeping) {
         [_archive recordBattery:_battery at:NSDate.date.timeIntervalSince1970];
         return;
@@ -365,7 +429,7 @@ static BOOL needsSectionSample(Section s) {
 - (void)tick:(NSTimer *)timer {
     (void)timer;
     if (!_powerSource)
-        _battery = currentBattery();
+        [self samplePower];
     _system = [_sampler sample];
     [_archive recordSystem:_system battery:_battery at:NSDate.date.timeIntervalSince1970];
     [_archive checkpoint:NO];
@@ -385,7 +449,8 @@ static BOOL needsSectionSample(Section s) {
 
 - (void)startSampling {
     [_sampler resetIntervals];
-    _battery = currentBattery();
+    if (_powerSource)
+        [self samplePower];
     [self tick:nil];
     _timer = [NSTimer timerWithTimeInterval:3 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     _timer.tolerance = 0.25;
@@ -398,8 +463,7 @@ static BOOL needsSectionSample(Section s) {
     if (now - since < 30)
         return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSURL *url = [NSURL fileURLWithPath:@"/var/db/powerlog/Library/BatteryLife/CurrentPowerlog.PLSQL"];
-        History *log = [History batteryLogAtURL:url since:since until:now];
+        History *log = [History batteryLogAtURL:powerLogURL() since:since until:now];
         dispatch_async(dispatch_get_main_queue(), ^{
             [self->_archive fillBatteryGapsFrom:log];
         });
@@ -416,6 +480,7 @@ static BOOL needsSectionSample(Section s) {
     if ([note.name isEqual:NSWorkspaceScreensDidWakeNotification])
         _displaySleeping = NO;
     if (_systemSleeping || _displaySleeping) {
+        [self clearAlert];
         if (_timer) {
             _pausedAt = NSDate.date.timeIntervalSince1970;
             [_archive recordBattery:currentBattery() at:_pausedAt];
@@ -429,6 +494,7 @@ static BOOL needsSectionSample(Section s) {
 }
 
 - (void)applicationWillTerminate:(NSNotification *)note {
+    [self clearAlert];
     [_archive checkpoint:YES];
     (void)note;
     [_panel close];

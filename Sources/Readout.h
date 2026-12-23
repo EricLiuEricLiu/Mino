@@ -6,7 +6,7 @@ NSString *transferRate(double bytes);
 NSString *batteryStatus(BatterySample battery);
 
 typedef NS_ENUM(NSInteger, ReadoutLayout) {
-    ReadoutClassic, ReadoutCompact, ReadoutPairs, ReadoutMeters
+    ReadoutClassic, ReadoutCompact, ReadoutPairs, ReadoutMeters, ReadoutLabeledMeters
 };
 
 @interface Readout : NSObject

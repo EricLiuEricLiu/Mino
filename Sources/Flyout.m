@@ -110,7 +110,7 @@ typedef NS_ENUM(NSInteger, Kind) {
     Utilities,
     Disconnect,
     UptimeCard,
-    BatteryRings,
+    ScreenUsage,
     Overview,
     Temperatures,
     DiskActivity
@@ -343,12 +343,6 @@ typedef NS_ENUM(NSInteger, Kind) {
             case Accessories: phrases[0] = @"AirPods Pro"; break;
             default: break;
             }
-        } else if (c.kind == BatteryRings) {
-            BatterySample battery = self.owner.battery;
-            [phrases addObject:battery.percent >= 0 ? units(battery.percent, @"%", 0) : @"—"];
-            [phrases addObject:@"Health"];
-            [phrases
-                addObject:_details.batteryHealth ? units(_details.batteryHealth.doubleValue, @"%", 0) : @"—"];
         } else if (c.kind == Storage) {
             double free = c.volume ? c.volume.freeBytes : _details.available;
             double used = c.volume ? c.volume.capacity - c.volume.freeBytes : _details.usedBytes;
@@ -370,7 +364,7 @@ typedef NS_ENUM(NSInteger, Kind) {
         y += c.height + 7;
     }
     section.toolTip = chart && [_page isEqual:@"history/Battery"]
-        ? @"Lighter bars are estimates. The blue stripe marks external power. Dashes mark an unknown power source."
+        ? @"Green marks charging. Blue marks external power. Dashes mark an unknown source. Lighter bars are estimates."
         : nil;
     section.needsDisplay = YES;
     if (!chart)
@@ -381,42 +375,26 @@ typedef NS_ENUM(NSInteger, Kind) {
     self.accessibilityChildren = elements;
     [self setFrameSize:NSMakeSize(w, y + 8)];
 }
-static void progressBar(NSRect frame, double fraction) {
+static void progressBar(NSRect frame, double fraction, NSColor *color) {
     [[NSColor.labelColor colorWithAlphaComponent:.13] setFill];
     [[NSBezierPath bezierPathWithRoundedRect:frame xRadius:2 yRadius:2] fill];
     if (fraction > 0) {
         frame.size.width *= MIN(1, fraction);
-        [primarySeries() setFill];
+        [color setFill];
         [[NSBezierPath bezierPathWithRoundedRect:frame xRadius:2 yRadius:2] fill];
-    }
-}
-
-- (void)drawBatteryRingsAt:(CGFloat)y width:(CGFloat)w {
-    BatterySample battery = self.owner.battery;
-    double levels[] = {battery.percent, _details.batteryHealth ? _details.batteryHealth.doubleValue : -1};
-    for (int i = 0; i < 2; i++) {
-        CGFloat x = 16 + (i + .5) * (w - 32) / 2;
-        ring(x, y + 56, 45, 6, 0, 1, NSColor.quaternaryLabelColor);
-        ring(x, y + 56, 45, 6, 0, levels[i] / 100, i ? secondarySeries() : primarySeries());
-        NSString *value = levels[i] >= 0 ? units(levels[i], @"%", 0)
-                                         : _details.checkingHealth || !_details ? @"…" : @"N/A";
-        label(value, NSMakeRect(x - 43, y + 35, 86, 32), 24, NSColor.labelColor, NSTextAlignmentCenter);
-        label(i ? @"HEALTH" : @"BATTERY", NSMakeRect(x - 43, y + 66, 86, 16), 10.5, menuSecondaryLabel(),
-              NSTextAlignmentCenter);
-        if (!i && battery.externalPower) {
-            NSImage *plug = menuSymbol(battery.charging ? @"bolt.fill" : @"powerplug.fill");
-            drawMenuIcon(plug, NSMakeRect(x - 8, y + 21, 16, 12));
-        }
     }
 }
 
 - (void)drawChargeForRange:(NSUInteger)range inRect:(NSRect)rect {
     const CGFloat step = 3;
     NSUInteger count = floor((NSWidth(rect) + 1) / step);
-    NSData *data = [_history chargeBars:count range:range time:NSDate.date.timeIntervalSince1970];
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    NSData *data = [_history chargeBars:count range:range time:now];
     const ChargeBar *bars = data.bytes;
     NSUInteger n = data.length / sizeof(ChargeBar);
-    CGFloat origin = round(NSMidX(rect) - (step * n - 1) / 2), bottom = NSMaxY(rect) - 13;
+    CGFloat origin = round(NSMidX(rect) - (step * n - 1) / 2), bottom = NSMaxY(rect) - 19;
+    drawChargingIntervals(_history, range, now, NSMakeRect(origin, NSMinY(rect), step * n - 1,
+                                                          bottom - NSMinY(rect)));
     NSInteger start = -1;
     for (NSUInteger i = 0; i <= n; i++) {
         BOOL valid = i < n && isfinite(bars[i].percent);
@@ -426,20 +404,17 @@ static void progressBar(NSRect frame, double fraction) {
             start = i;
         if (!plugged && start >= 0) {
             CGFloat left = origin + step * start;
-            NSRect stripe = NSMakeRect(left, bottom + 4, x - left - 1, 8);
-            progressBar(stripe, 1);
-            if (NSWidth(stripe) > 21)
-                drawMenuIcon([NSImage imageWithSystemSymbolName:@"bolt.fill" accessibilityDescription:nil],
-                             NSMakeRect(NSMidX(stripe) - 6, bottom + 2, 12, 12));
+            NSRect stripe = NSMakeRect(left, bottom + 14, x - left - 1, 2);
+            progressBar(stripe, 1, primarySeries());
             start = -1;
         }
         if (!valid)
             continue;
         if (bars[i].source == ChargeUnknown) {
             [tideChangeColor(TideSteady) setFill];
-            NSRectFill(NSMakeRect(x, bottom + 7, step - 1, 2));
+            NSRectFill(NSMakeRect(x, bottom + 14, step - 1, 2));
         }
-        CGFloat height = (NSHeight(rect) - 13) * bars[i].percent / 100;
+        CGFloat height = (bottom - NSMinY(rect)) * bars[i].percent / 100;
         double previous = i ? bars[i - 1].percent : NAN;
         NSColor *color = tideChangeColor(tideDirection(Battery, previous, bars[i].percent));
         [(bars[i].estimated ? [color colorWithAlphaComponent:.68] : color) setFill];
@@ -561,8 +536,9 @@ static void progressBar(NSRect frame, double fraction) {
         label(c.value, NSMakeRect(w / 2, y + 5, w / 2 - 16, 17), 12, NSColor.labelColor,
               NSTextAlignmentRight);
     }
-    if (c.kind == BatteryRings) {
-        [self drawBatteryRingsAt:y width:w];
+    if (c.kind == ScreenUsage) {
+        drawScreenOn(_history.screenOn, NSDate.date.timeIntervalSince1970,
+                     NSMakeRect(17, y + 30, w - 34, c.height - 34));
     } else if (c.kind == Primary) {
         if (self.owner.drawPrimary)
             self.owner.drawPrimary(c.section, rect);
@@ -590,7 +566,8 @@ static void progressBar(NSRect frame, double fraction) {
                   NSTextAlignmentRight);
         }
         if (isfinite(c.progress))
-            progressBar(NSMakeRect(16, y + 24, w - 32, 8), c.progress);
+            progressBar(NSMakeRect(16, y + 24, w - 32, c.section == Battery ? 4 : 8), c.progress,
+                        c.section == Battery ? accent : primarySeries());
         NSUInteger volumeIndex = 0;
         CGFloat yy = y + 5 + (c.title ? ([_page isEqual:@"Battery Details"] ? 16 : 18) : 0);
         for (NSArray *a in c.rows) {
@@ -626,7 +603,8 @@ static void progressBar(NSRect frame, double fraction) {
             if ([c.title isEqual:@"Network Disks"] && volumeIndex < _details.networkDisks.count) {
                 MountedDisk *v = _details.networkDisks[volumeIndex++];
                 if (v.capacity)
-                    progressBar(NSMakeRect(right - 80, yy + 3, 80, 8), 1 - (double)v.freeBytes / v.capacity);
+                    progressBar(NSMakeRect(right - 80, yy + 3, 80, 8),
+                                1 - (double)v.freeBytes / v.capacity, primarySeries());
                 right -= 88;
             }
             CGFloat vw =
@@ -810,7 +788,6 @@ static void progressBar(NSRect frame, double fraction) {
         };
     }
     _child.metric = self.metric;
-    _child.battery = self.battery;
     _child.shortHistory = self.shortHistory;
     [_child presentPage:_pendingTarget
                      at:_childAnchor
@@ -1041,7 +1018,17 @@ static void progressBar(NSRect frame, double fraction) {
             [@"disconnect/" stringByAppendingString:iface[@"serviceID"]];
 }
 - (void)battery:(Details *)d {
-    [self card:BatteryRings height:112].target = @"Battery Details";
+    NSDictionary *hours = _canvas.history.screenOn;
+    Card *usage = [self card:ScreenUsage height:(hours.count || !hours) ? 105 : 52];
+    usage.title = @"Screen On Usage";
+    usage.value = @"Last 24h";
+    if (hours.count) {
+        NSInteger seconds = 0;
+        for (NSNumber *value in hours.allValues)
+            seconds += value.integerValue;
+        NSInteger minutes = lround(seconds / 60.0);
+        usage.value = [NSString stringWithFormat:@"%ldh %02ldm  ·  24h", minutes / 60, minutes % 60];
+    }
     [self list:@"Energy Mode" rows:@[]].value =
         d.energyMode ?: (d.checkingHealth || !d ? @"Checking…" : @"Unavailable");
     if (d.accessories.count)
@@ -1052,6 +1039,13 @@ static void progressBar(NSRect frame, double fraction) {
     [self list:@"Using Significant Energy"
           rows:apps.count ? apps : @[ row(d.hasRates ? @"None" : @"Measuring…", @"") ]];
     [self processes:d.energyProcesses title:@"Processes" section:Battery];
+    Card *health = [self list:@"Battery Health" rows:@[]];
+    health.height = 37;
+    health.target = @"Battery Details";
+    health.value = d.batteryHealth ? units(d.batteryHealth.doubleValue, @"%", 0)
+                                   : d.checkingHealth || !d ? @"Checking…" : @"N/A";
+    health.progress = d.batteryHealth ? d.batteryHealth.doubleValue / 100 : NAN;
+    health.section = Battery;
     [self card:Utilities height:33];
 }
 - (void)batteryDetails:(Details *)d {
@@ -1144,7 +1138,7 @@ static void progressBar(NSRect frame, double fraction) {
     _width = 270;
     _cards = [NSMutableArray array];
     if (self.drawOverview) {
-        Card *header = [self card:Overview height:196];
+        Card *header = [self card:Overview height:self.metric == Battery ? 209 : 196];
         NSString *series = self.metric == Memory ? @"Memory Pressure"
                           : self.metric == Disk ? @"Free Storage"
                           : self.metric == Sensors ? @"CPU Temperature" : _page;

@@ -12,7 +12,6 @@
 @property(readonly) NSPanel *panel;
 @property(readonly) BOOL containsPointer;
 @property(readonly) NSString *page;
-@property BatterySample battery;
 @property(copy) NSData *shortHistory;
 - (void)presentPage:(NSString *)page
                  at:(NSRect)anchor

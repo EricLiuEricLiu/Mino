@@ -139,34 +139,42 @@ typedef struct {
     return data;
 }
 - (void)recordBattery:(BatterySample)b at:(NSTimeInterval)t {
-    if (b.percent >= 0 && b.percent <= 100)
+    if (b.percent >= 0 && b.percent <= 100) {
         [self add:@"Battery"
              first:b.externalPower ? b.percent : 0
             second:b.externalPower ? 0 : b.percent
               time:t];
+        [self add:@"Charging" first:b.externalPower && b.charging second:0 time:t];
+    }
 }
 
 // macOS can keep recording charge while the app is suspended. This log is optional
-// and its schema is system-specific. Only read the three fields used by the graph.
+// and its schema is system-specific. Older logs may lack the active charging flag.
 + (History *)batteryLogAtURL:(NSURL *)url since:(NSTimeInterval)start until:(NSTimeInterval)end {
     sqlite3 *db = NULL;
     sqlite3_stmt *query = NULL;
     History *log = nil;
-    const char *sql = "SELECT timestamp, Level, ExternalConnected FROM PLBatteryAgent_EventBackward_Battery "
-                      "WHERE timestamp BETWEEN ? AND ? AND Level BETWEEN 0 AND 100 "
-                      "AND ExternalConnected IN (0,1) ORDER BY timestamp";
-    if (sqlite3_open_v2(url.fileSystemRepresentation, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK &&
-        sqlite3_prepare_v2(db, sql, -1, &query, NULL) == SQLITE_OK) {
+    if (sqlite3_open_v2(url.fileSystemRepresentation, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+        for (NSString *flag in @[ @"IsCharging", @"NULL" ]) {
+            NSString *sql = [NSString stringWithFormat:
+                @"SELECT timestamp, Level, ExternalConnected, %@ FROM PLBatteryAgent_EventBackward_Battery "
+                 "WHERE timestamp BETWEEN ? AND ? AND Level BETWEEN 0 AND 100 "
+                 "AND ExternalConnected IN (0,1) ORDER BY timestamp", flag];
+            if (sqlite3_prepare_v2(db, sql.UTF8String, -1, &query, NULL) == SQLITE_OK)
+                break;
+        }
+    }
+    if (query) {
         sqlite3_bind_double(query, 1, start);
         sqlite3_bind_double(query, 2, end);
         log = [History new];
         while (sqlite3_step(query) == SQLITE_ROW) {
             double level = sqlite3_column_double(query, 1);
             BOOL plugged = sqlite3_column_int(query, 2);
-            [log add:@"Battery"
-               first:plugged ? level : 0
-              second:plugged ? 0 : level
-                time:sqlite3_column_double(query, 0)];
+            NSTimeInterval t = sqlite3_column_double(query, 0);
+            [log add:@"Battery" first:plugged ? level : 0 second:plugged ? 0 : level time:t];
+            if (sqlite3_column_type(query, 3) != SQLITE_NULL)
+                [log add:@"Charging" first:plugged && sqlite3_column_int(query, 3) == 1 second:0 time:t];
         }
     }
     sqlite3_finalize(query);
@@ -174,16 +182,37 @@ typedef struct {
     return log;
 }
 
-- (void)fillBatteryGapsFrom:(History *)log {
-    if (!log)
-        return;
-    Series *source = log->_series[@"Battery"];
++ (NSDictionary<NSNumber *, NSNumber *> *)screenOnAtURL:(NSURL *)url time:(NSTimeInterval)time {
+    sqlite3 *db = NULL;
+    sqlite3_stmt *query = NULL;
+    NSMutableDictionary *hours = [NSMutableDictionary dictionary];
+    const char *sql = "SELECT timestamp, ScreenOn FROM PLDisplayAgent_Aggregate_ScreenOn "
+                      "WHERE timestamp BETWEEN ? AND ? AND timeInterval = 3600 "
+                      "AND ScreenOn BETWEEN 0 AND 3600 ORDER BY timestamp";
+    if (sqlite3_open_v2(url.fileSystemRepresentation, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, sql, -1, &query, NULL) == SQLITE_OK) {
+        sqlite3_bind_double(query, 1, time - 86401);
+        sqlite3_bind_double(query, 2, time);
+        while (sqlite3_step(query) == SQLITE_ROW) {
+            // Powerlog timestamps the hourly total just before the start of its hour.
+            long long start = llround(sqlite3_column_double(query, 0) / 60) * 60;
+            if (start <= time && start > time - 86400)
+                hours[@(start)] = @(sqlite3_column_int(query, 1));
+        }
+    }
+    sqlite3_finalize(query);
+    sqlite3_close(db);
+    return hours;
+}
+
+- (void)fillGapsFor:(NSString *)key from:(History *)log {
+    Series *source = log->_series[key];
     if (!source)
         return;
-    Series *target = _series[@"Battery"];
+    Series *target = _series[key];
     if (!target) {
         target = [Series new];
-        _series[@"Battery"] = target;
+        _series[key] = target;
     }
     // Each range wraps independently. Never replace a live reading or a newer slot.
     for (NSUInteger r = 0; r <= HistoryRecent; r++)
@@ -192,6 +221,13 @@ typedef struct {
             if (b.samples && (!dest->samples || dest->slot < b.slot))
                 *dest = b;
         }
+}
+
+- (void)fillBatteryGapsFrom:(History *)log {
+    if (log) {
+        [self fillGapsFor:@"Battery" from:log];
+        [self fillGapsFor:@"Charging" from:log];
+    }
 }
 
 - (NSData *)chargeBars:(NSUInteger)count range:(NSUInteger)index time:(NSTimeInterval)time {

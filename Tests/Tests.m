@@ -1,4 +1,5 @@
 #import "Readout.h"
+#import "BatteryAlert.h"
 #import "Dashboard.h"
 #import "TideGraph.h"
 #import "MenuSurface.h"
@@ -98,11 +99,37 @@ static int checkHistory(void) {
     return 0;
 }
 
+static int checkBatteryAlerts(void) {
+    BatterySample unknown = {.percent = -1}, ac = {.percent = 68, .externalPower = YES};
+    BatterySample full = {.percent = 100, .externalPower = YES};
+    BatterySample lostPower = {.percent = 68}, fullOnBattery = {.percent = 100};
+    CHECK(![BatteryAlert from:unknown to:full] && ![BatteryAlert from:ac to:unknown]);
+    CHECK(![BatteryAlert from:full to:fullOnBattery] && ![BatteryAlert from:full to:full]);
+    CHECK(![BatteryAlert from:fullOnBattery to:full] && ![BatteryAlert from:lostPower to:ac]);
+    CHECK([BatteryAlert from:ac to:full].kind == BatteryFull);
+    CHECK([BatteryAlert from:ac to:lostPower].kind == BatteryUnplugged);
+    const int thresholds[] = { 20, 10, 3 };
+    for (int i = 0; i < 3; i++) {
+        BatterySample at = {.percent = thresholds[i]}, below = {.percent = at.percent - 1};
+        BatterySample above = {.percent = at.percent + 1};
+        CHECK(![BatteryAlert from:above to:at] && ![BatteryAlert from:below to:at]);
+        CHECK(![BatteryAlert from:below to:below]);
+        BatteryAlert *alert = [BatteryAlert from:at to:below];
+        NSString *level = [NSString stringWithFormat:@"%d%%", below.percent];
+        CHECK(alert && alert.kind == i && [alert.title hasPrefix:level]);
+        NSImage *frame = [alert imageWithWidth:122 progress:.5];
+        CHECK(!frame.template && frame.size.width == 122 && frame.size.height == 22);
+    }
+    BatterySample depleted = {.percent = 2};
+    CHECK([BatteryAlert from:ac to:depleted].kind == BatteryCritical);
+    return 0;
+}
+
 static int checkChargeHistory(void) {
     History *history = [History new];
     NSTimeInterval t = 1800000000, slot = 86400 / 160;
     [history recordBattery:(BatterySample){.percent = 0} at:t];
-    [history recordBattery:(BatterySample){.percent = 80, .externalPower = YES} at:t + 4 * slot];
+    [history recordBattery:(BatterySample){.percent = 80, .externalPower = YES, .charging = YES} at:t + 4 * slot];
     [history recordBattery:(BatterySample){.percent = 100, .externalPower = YES} at:t + 6 * slot];
     [history recordBattery:(BatterySample){.percent = -1} at:t + 7 * slot];
     NSTimeInterval end = t + 7 * slot;
@@ -131,6 +158,20 @@ static int checkChargeHistory(void) {
     CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(db);
     History *log = [History batteryLogAtURL:url since:t until:end - 1];
+    CHECK([History screenOnAtURL:url time:end].count == 0);
+    CHECK(sqlite3_open(url.fileSystemRepresentation, &db) == SQLITE_OK);
+    const char *newLog = "ALTER TABLE PLBatteryAgent_EventBackward_Battery ADD COLUMN IsCharging INTEGER;"
+                         "UPDATE PLBatteryAgent_EventBackward_Battery SET IsCharging=1;"
+                         "CREATE TABLE PLDisplayAgent_Aggregate_ScreenOn"
+                         "(timestamp REAL, timeInterval REAL, ScreenOn INTEGER);"
+                         "INSERT INTO PLDisplayAgent_Aggregate_ScreenOn VALUES "
+                         "(1799999999,3600,3600), (1800003599,3600,126), (1800007199,3600,42),"
+                         "(1799996399,3600,3601), (1799992799,900,200), (1799909999,3600,200)";
+    CHECK(sqlite3_exec(db, newLog, NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+    NSDictionary *hours = [History screenOnAtURL:url time:end];
+    CHECK(hours.count == 2 && [hours[@1800000000] isEqual:@3600] && [hours[@1800003600] isEqual:@126]);
+    History *active = [History batteryLogAtURL:url since:t until:end - 1];
     [NSFileManager.defaultManager removeItemAtURL:url error:nil];
     CHECK(log != nil);
     [history fillBatteryGapsFrom:nil];
@@ -142,6 +183,13 @@ static int checkChargeHistory(void) {
     CHECK(bars[152].percent == 0 && !bars[152].estimated);
     CHECK(bars[154].percent == 25 && !bars[154].estimated && bars[154].source == ChargePlugged);
     CHECK(bars[155].estimated && bars[155].percent == 52.5);
+    NSData *states = [history points:@"Charging" range:HistoryDay time:end];
+    const GraphPoint *flags = states.bytes;
+    CHECK(isnan(flags[154].first) && flags[156].first == 1 && flags[158].first == 0);
+    [history fillBatteryGapsFrom:active];
+    states = [history points:@"Charging" range:HistoryDay time:end];
+    flags = states.bytes;
+    CHECK(flags[152].first == 0 && flags[154].first == 1 && isnan(flags[155].first));
 
     // A day of real samples remains continuous at both chart widths, even across a ring wrap.
     for (int i = 0; i < 160; i++)
@@ -326,6 +374,7 @@ static NSEvent *pointerEvent(NSView *canvas, NSRect row, NSEventType type, NSEve
 static int checkFlyouts(SystemSample sample, BatterySample battery) {
     Dashboard *dashboard = [Dashboard new];
     dashboard.archive = [History new];
+    dashboard.archive.screenOn = @{ @(floor(NSDate.date.timeIntervalSince1970 / 3600) * 3600) : @900 };
     NSPanel *parent =
         [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 301, 650)
                                    styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
@@ -450,8 +499,13 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
             CHECK([period sendAction:period.action to:period.target]);
             CHECK([summary containsString:@"Automatic"] &&
                   [summary containsString:@"Using Significant Energy"]);
-            CHECK([summary containsString:@"85%"]);
-            NSString *health = panelText(hoverPanel(detail, 45, 258));
+            CHECK([summary containsString:@"Screen On Usage"] && [summary containsString:@"15m"]);
+            CHECK([summary containsString:@"85%"] && [summary rangeOfString:@"Battery Health"].location >
+                  [summary rangeOfString:@"Processes"].location);
+            NSString *health = nil;
+            for (id item in detail.accessibilityChildren)
+                if ([[item accessibilityLabel] hasPrefix:@"Battery Health"])
+                    health = panelText(hoverPanel(detail, 45, NSMidY([item accessibilityFrameInParentSpace])));
             CHECK([health containsString:@"65 W"] && [health containsString:@"Normal"]);
             CHECK([health
                 containsString:[NSNumberFormatter localizedStringFromNumber:@5088
@@ -544,12 +598,26 @@ int main(void) {
         CHECK(checkReadoutInk(image, NSAppearanceNameAqua, 0) == 0);
         CHECK(checkReadoutInk(image, NSAppearanceNameDarkAqua, 1) == 0);
         CGFloat referenceWidth = image.size.width;
-        CHECK(Readout.layoutNames.count == 4);
-        for (ReadoutLayout layout = ReadoutCompact; layout <= ReadoutMeters; layout++) {
+        CHECK(Readout.layoutNames.count == 5);
+        for (ReadoutLayout layout = ReadoutCompact; layout <= ReadoutLabeledMeters; layout++) {
             NSImage *option = [readout imageForLayout:layout];
             CHECK(option.size.height == 22 && option.size.width < referenceWidth);
             CHECK(checkReadoutInk(option, NSAppearanceNameAqua, 0) == 0);
             CHECK(checkReadoutInk(option, NSAppearanceNameDarkAqua, 1) == 0);
+        }
+
+        BatterySample plugged = battery;
+        plugged.externalPower = YES;
+        Readout *paused = [[Readout alloc] initWithSystem:sample battery:plugged];
+        CHECK(![paused.accessibilityLabel containsString:@"charging"]);
+        plugged.charging = YES;
+        Readout *charging = [[Readout alloc] initWithSystem:sample battery:plugged];
+        CHECK([charging.accessibilityLabel containsString:@"39%, charging"]);
+        for (ReadoutLayout layout = ReadoutClassic; layout <= ReadoutLabeledMeters; layout++) {
+            NSImage *onBattery = [readout imageForLayout:layout];
+            NSImage *onCharge = [charging imageForLayout:layout];
+            CHECK(onCharge.size.height == onBattery.size.height);
+            CHECK(![onCharge.TIFFRepresentation isEqual:onBattery.TIFFRepresentation]);
         }
 
         sample.upload = 6123456;
@@ -558,10 +626,14 @@ int main(void) {
         battery.minutes = -1;
         battery.externalPower = YES;
         readout = [[Readout alloc] initWithSystem:sample battery:battery];
-        CHECK([readout.fields[0] isEqual:@"6.1 MB/s"]);
+        CHECK([readout.fields[0] isEqual:@"6 MB/s"] && [transferRate(sample.upload) isEqual:@"6.1 MB/s"]);
         CHECK([readout.fields[1] isEqual:@"0 KB/s"]);
         CHECK([readout.fields[5] isEqual:@"AC"]);
         CHECK(readout.image.size.width >= referenceWidth);
+        sample.upload = 999600000;
+        sample.download = 12900000;
+        readout = [[Readout alloc] initWithSystem:sample battery:battery];
+        CHECK([readout.fields[0] isEqual:@"1 GB/s"] && [readout.fields[1] isEqual:@"13 MB/s"]);
         battery.percent = 100;
         CHECK([[[[Readout alloc] initWithSystem:sample battery:battery] fields][5] isEqual:@"Full"]);
         CHECK([batteryStatus(battery) isEqual:@"Charged"]);
@@ -594,6 +666,7 @@ int main(void) {
         SystemSample reset = [sampler sample];
         CHECK(reset.cpu == -1 && isnan(reset.readRate) && isnan(reset.writeRate));
         CHECK(checkHistory() == 0);
+        CHECK(checkBatteryAlerts() == 0);
         CHECK(checkChargeHistory() == 0);
         CHECK(checkScrollFade() == 0);
         CHECK(checkFlyouts(second, battery) == 0);

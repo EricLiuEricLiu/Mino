@@ -1,4 +1,5 @@
 #import "Readout.h"
+#import "MenuDrawing.h"
 #import <CoreText/CoreText.h>
 
 static NSString *percentage(int value) {
@@ -25,6 +26,14 @@ NSString *transferRate(double bytes) {
     if (bytes < 1e9)
         return [NSString stringWithFormat:@"%.1f MB/s", bytes / 1e6];
     return [NSString stringWithFormat:@"%.1f GB/s", bytes / 1e9];
+}
+
+static NSString *menuRate(double bytes) {
+    if (!isfinite(bytes) || bytes < 1e6)
+        return transferRate(bytes);
+    if (bytes >= 999.5e6)
+        return [NSString stringWithFormat:@"%.0f GB/s", round(bytes / 1e9)];
+    return [NSString stringWithFormat:@"%.0f MB/s", round(bytes / 1e6)];
 }
 
 static NSString *batteryTime(BatterySample battery) {
@@ -82,12 +91,14 @@ static void drawArrow(CGFloat center, BOOL up) {
 
 @implementation Readout {
     NSArray<NSString *> *_fields;
+    BOOL _charging;
 }
 
 - (instancetype)initWithSystem:(SystemSample)system battery:(BatterySample)battery {
     if ((self = [super init])) {
+        _charging = battery.percent >= 0 && battery.externalPower && battery.charging;
         _fields = @[
-            transferRate(system.upload), transferRate(system.download), percentage(system.cpu),
+            menuRate(system.upload), menuRate(system.download), percentage(system.cpu),
             percentage(system.gpu), percentage(system.memory), batteryTime(battery),
             percentage(battery.percent)
         ];
@@ -101,12 +112,13 @@ static void drawArrow(CGFloat center, BOOL up) {
 
 - (NSString *)accessibilityLabel {
     return [NSString
-        stringWithFormat:@"Upload %@, download %@, CPU %@, GPU %@, memory %@, battery %@, power time %@",
-                         _fields[0], _fields[1], _fields[2], _fields[3], _fields[4], _fields[6], _fields[5]];
+        stringWithFormat:@"Upload %@, download %@, CPU %@, GPU %@, memory %@, battery %@%@, power time %@",
+                         _fields[0], _fields[1], _fields[2], _fields[3], _fields[4], _fields[6],
+                         _charging ? @", charging" : @"", _fields[5]];
 }
 
 + (NSArray<NSString *> *)layoutNames {
-    return @[ @"Classic", @"Compact", @"Pairs", @"Meters" ];
+    return @[ @"Classic", @"Compact", @"Pairs", @"Meters", @"Labeled Meters" ];
 }
 
 // The narrow layouts use K, M and G for the same decimal byte rates as Classic.
@@ -115,9 +127,17 @@ static NSString *shortRate(NSString *rate) {
                   stringByReplacingOccurrencesOfString:@" " withString:@""];
 }
 
-static void meter(NSString *percent, CGFloat x, CGFloat width) {
-    NSBezierPath *track = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x, 15, width, 3)
-                                                          xRadius:1.5 yRadius:1.5];
+static void drawRates(NSArray *rates, NSDictionary *style) {
+    [NSColor.textColor setStroke];
+    drawArrow(16.5, YES);
+    drawArrow(5.5, NO);
+    drawText(rates[0], style, 8, 13, NO);
+    drawText(rates[1], style, 8, 2, NO);
+}
+
+static void meter(NSString *percent, NSRect rect) {
+    CGFloat radius = NSHeight(rect) / 2;
+    NSBezierPath *track = [NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius];
     [[NSColor.textColor colorWithAlphaComponent:.32] setFill];
     [track fill];
     if (![percent hasSuffix:@"%"])
@@ -125,43 +145,60 @@ static void meter(NSString *percent, CGFloat x, CGFloat width) {
     [NSGraphicsContext saveGraphicsState];
     [track addClip];
     [NSColor.textColor setFill];
-    NSRectFill(NSMakeRect(x, 15, width * percent.doubleValue / 100, 3));
+    rect.size.width *= percent.doubleValue / 100;
+    NSRectFill(rect);
     [NSGraphicsContext restoreGraphicsState];
 }
 
+static const CGFloat boltWidth = 6;
+
+- (CGFloat)chargeWidth:(NSDictionary *)style {
+    return [_fields[6] sizeWithAttributes:style].width + (_charging ? boltWidth : 0);
+}
+
+- (void)drawChargeAt:(CGFloat)x style:(NSDictionary *)style {
+    if (_charging) {
+        NSImage *bolt = [NSImage imageWithSystemSymbolName:@"bolt.fill" accessibilityDescription:nil];
+        NSImageSymbolConfiguration *tint =
+            [NSImageSymbolConfiguration configurationWithPaletteColors:@[ NSColor.textColor ]];
+        drawMenuIcon([bolt imageWithSymbolConfiguration:tint], NSMakeRect(x, .5, boltWidth, 10));
+        x += boltWidth;
+    }
+    drawText(_fields[6], style, x, 2, NO);
+}
+
 - (NSImage *)imageForLayout:(ReadoutLayout)layout {
-    if (layout < ReadoutCompact || layout > ReadoutMeters)
+    if (layout < ReadoutCompact || layout > ReadoutLabeledMeters)
         return self.image;
     NSArray *f = _fields;
     NSArray *rates = @[shortRate(f[0]), shortRate(f[1])];
     NSDictionary *small = textStyle(9), *label = textStyle(8), *value = textStyle(10);
-    CGFloat edge = MAX(36, 9 + ceil(MAX([rates[0] sizeWithAttributes:small].width,
+    CGFloat edge = MAX(32, 8 + ceil(MAX([rates[0] sizeWithAttributes:small].width,
                                         [rates[1] sizeWithAttributes:small].width)));
     CGFloat start = edge + 6;
     BOOL pairs = layout == ReadoutPairs;
+    BOOL labeled = layout == ReadoutLabeledMeters;
     NSMutableArray<NSString *> *numbers = [NSMutableArray array];
     CGFloat number = ceil([@"99%" sizeWithAttributes:small].width);
-    CGFloat pitch = layout == ReadoutMeters ? 21 : 25;
+    CGFloat pitch = labeled ? 24 : layout == ReadoutMeters ? 21 : 25;
     for (NSUInteger i = 2; i <= 4; i++) {
         NSString *reading = f[i];
         if (layout == ReadoutMeters)
             reading = [reading stringByReplacingOccurrencesOfString:@"%" withString:@""];
         [numbers addObject:reading];
         number = MAX(number, ceil([f[i] sizeWithAttributes:small].width));
-        pitch = MAX(pitch, ceil([reading sizeWithAttributes:value].width) + 4);
+        if (!labeled)
+            pitch = MAX(pitch, ceil([reading sizeWithAttributes:value].width) + 4);
     }
     CGFloat time = MAX(20, ceil([f[5] sizeWithAttributes:small].width));
-    CGFloat charge = MAX(number, ceil([f[6] sizeWithAttributes:small].width));
+    CGFloat chargeWidth = [self chargeWidth:small];
+    CGFloat charge = MAX(labeled ? 24 : number, ceil(chargeWidth));
     CGFloat power = start + pitch * 3;
     CGFloat end = pairs ? start + 21 + number + 6 + time + 3 + charge : power + MAX(charge, time);
     NSImage *image = [NSImage imageWithSize:NSMakeSize(end, 22) flipped:NO drawingHandler:^BOOL(NSRect rect) {
         (void)rect;
         CGContextSetTextMatrix(NSGraphicsContext.currentContext.CGContext, CGAffineTransformIdentity);
-        [NSColor.textColor setStroke];
-        drawArrow(16.5, YES);
-        drawArrow(5.5, NO);
-        drawText(rates[0], small, edge, 13, YES);
-        drawText(rates[1], small, edge, 2, YES);
+        drawRates(rates, small);
         if (pairs) {
             CGFloat first = start + 21 + number;
             drawText(@"CPU", label, start, 13.5, NO);
@@ -171,20 +208,22 @@ static void meter(NSString *percent, CGFloat x, CGFloat width) {
             drawText(@"MEM", label, first + 6, 13.5, NO);
             drawText(f[5], small, first + 6, 2, NO);
             drawText(f[4], small, end, 13, YES);
-            drawText(f[6], small, end, 2, YES);
         } else {
             NSArray *names = @[@"CPU", @"GPU", @"MEM"];
             for (NSUInteger i = 0; i < names.count; i++) {
                 CGFloat middle = start + pitch * (i + .5) - 2;
                 if (layout == ReadoutMeters)
-                    meter(f[i + 2], middle - 8, 16);
+                    meter(f[i + 2], NSMakeRect(middle - 8, 15, 16, 3));
                 else
                     drawText(names[i], label, middle - [names[i] sizeWithAttributes:label].width / 2, 13.5, NO);
-                drawText(numbers[i], value, middle - [numbers[i] sizeWithAttributes:value].width / 2, 2, NO);
+                if (labeled && [f[i + 2] hasSuffix:@"%"])
+                    meter(f[i + 2], NSMakeRect(middle - 9, 4, 18, 4));
+                else
+                    drawText(numbers[i], value, middle - [numbers[i] sizeWithAttributes:value].width / 2, 2, NO);
             }
             drawText(f[5], small, end, 13, YES);
-            drawText(f[6], small, end, 2, YES);
         }
+        [self drawChargeAt:end - chargeWidth style:small];
         return YES;
     }];
     image.template = NO;
@@ -207,7 +246,7 @@ static void meter(NSString *percent, CGFloat x, CGFloat width) {
     CGFloat gpu = cpu + MAX(30, ceil([f[2] sizeWithAttributes:value].width) + 3);
     CGFloat mem = gpu + MAX(30, ceil([f[3] sizeWithAttributes:value].width) + 3);
     CGFloat power = mem + MAX(30, ceil([f[4] sizeWithAttributes:value].width) + 3);
-    CGFloat powerWidth = MAX([f[5] sizeWithAttributes:small].width, [f[6] sizeWithAttributes:small].width);
+    CGFloat powerWidth = MAX([f[5] sizeWithAttributes:small].width, [self chargeWidth:small]);
     NSSize size = NSMakeSize(power + MAX(21, ceil(powerWidth)), 22);
     NSImage *image = [NSImage imageWithSize:size
                                     flipped:NO
@@ -215,11 +254,7 @@ static void meter(NSString *percent, CGFloat x, CGFloat width) {
                                  (void)rect;
                                  CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
                                  CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
-                                 [NSColor.textColor setStroke];
-                                 drawArrow(16.5, YES);
-                                 drawArrow(5.5, NO);
-                                 drawText(f[0], small, rateEnd, 13, YES);
-                                 drawText(f[1], small, rateEnd, 2, YES);
+                                 drawRates(f, small);
                                  drawText(@"CPU", label, cpu, 13.5, NO);
                                  drawText(@"GPU", label, gpu, 13.5, NO);
                                  drawText(@"MEM", label, mem, 13.5, NO);
@@ -227,7 +262,7 @@ static void meter(NSString *percent, CGFloat x, CGFloat width) {
                                  drawText(f[3], value, gpu, 2, NO);
                                  drawText(f[4], value, mem, 2, NO);
                                  drawText(f[5], small, power, 13, NO);
-                                 drawText(f[6], small, power, 2, NO);
+                                 [self drawChargeAt:power style:small];
                                  return YES;
                              }];
     // The menu bar already dims inactive displays. Template rendering dims these glyphs again.

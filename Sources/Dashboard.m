@@ -234,7 +234,7 @@ static NSImage *minoMark(void) {
     case CPU: return _fields[2];
     case GPU: return _fields[3];
     case Memory: return _fields[4];
-    case Network: return _fields[1];
+    case Network: return transferRate(_sample.download);
     case Battery: return _fields[6];
     case Disk: return _details.capacity ? storage(_details.available) : @"—";
     case Sensors: return fmt(_details ? _details.hardware.cpuTemperature : NAN, @"°C");
@@ -269,11 +269,9 @@ static NSImage *minoMark(void) {
         return @[ @"Used", used >= 0 ? memorySize(total * used) : @"—", @"Installed", memorySize(total) ];
     }
     case Network:
-        return @[ @"Upload", _fields[0], @"Ping", d.latency ?: @"Checking…" ];
+        return @[ @"Upload", transferRate(_sample.upload), @"Ping", d.latency ?: @"Checking…" ];
     case Battery:
-        return @[ @"", batteryStatus(_battery), @"Health",
-                  d.batteryHealth ? fmt(d.batteryHealth.doubleValue, @"%")
-                                  : d.checkingHealth || !d ? @"Checking…" : @"N/A" ];
+        return @[ @"", batteryStatus(_battery) ];
     case Disk:
         return @[ @"Used", d.capacity ? storage(d.usedBytes) : @"—",
                   @"Capacity", d.capacity ? storage(d.capacity) : @"—" ];
@@ -440,7 +438,6 @@ static NSImage *minoMark(void) {
     }
     NSRect anchor = NSInsetRect(self.window.frame, sheetInset, sheetInset);
     _flyout.metric = section;
-    _flyout.battery = _battery;
     _flyout.shortHistory = _history;
     [_flyout presentPage:pageForSection(section)
                       at:anchor
@@ -463,7 +460,8 @@ static NSImage *minoMark(void) {
         for (int i = 0; i < 2; i++) {
             CGFloat column = w / 2;
             CGFloat x = left + i * column;
-            text(_fields[i], NSMakeRect(x, y + 5, column, 24), 18, label, NSTextAlignmentCenter);
+            text(transferRate(i ? _sample.download : _sample.upload), NSMakeRect(x, y + 5, column, 24),
+                 18, label, NSTextAlignmentCenter);
             NSString *legend = i ? @"Download" : @"Upload";
             CGFloat start =
                 x + (column -
@@ -603,17 +601,19 @@ static NSImage *minoMark(void) {
         NSString *reading = facts[i + 1];
         CGFloat w = ceil([reading sizeWithAttributes:@{ NSFontAttributeName:menuFont(12) }].width);
         w = MIN(w + 2, 144);
-        CGFloat top = y + 44 + i * 9.5;
+        CGFloat top = y + (facts.count == 2 ? 54 : 44) + i * 9.5;
         text(facts[i], NSMakeRect(right - 156, top, 150 - w, 17), 12, dim, NSTextAlignmentRight);
         text(reading, NSMakeRect(right - w, top, w, 17), 12, NSColor.whiteColor, NSTextAlignmentRight);
     }
     NSInteger segment = _period[_selected];
     NSRect chart = NSMakeRect(x - 2, y + 91, right - x + 4, 77);
     [[NSColor colorWithWhite:1 alpha:.10] setFill];
-    for (NSUInteger i = 0; i <= 3; i++)
+    for (NSUInteger i = 0; _selected != Battery && i <= 3; i++)
         NSRectFillUsingOperation(NSMakeRect(x, round(NSMinY(chart) + i * NSHeight(chart) / 3),
                                             right - x, .5), NSCompositingOperationSourceOver);
     drawTideGraph(_archive, _selected, ranges[segment], time, chart, NO);
+    if (_selected == Battery)
+        y += 13; // Leave room for the charging strip and bolt.
     text((@[ @"5m ago", @"1h ago", @"24h ago" ])[segment], NSMakeRect(x, y + 174, 53, 16),
          10.5, dim, NSTextAlignmentLeft);
     text(@"Now", NSMakeRect(right - 32, y + 174, 32, 16), 10.5, dim, NSTextAlignmentRight);

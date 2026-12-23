@@ -30,5 +30,8 @@ typedef struct {
 - (void)recordBattery:(BatterySample)b at:(NSTimeInterval)time;
 + (History *)batteryLogAtURL:(NSURL *)url since:(NSTimeInterval)start until:(NSTimeInterval)end;
 - (void)fillBatteryGapsFrom:(History *)log;
+// Seconds of screen-on time keyed by the start of each local clock hour.
+@property(nonatomic, copy) NSDictionary<NSNumber *, NSNumber *> *screenOn;
++ (NSDictionary<NSNumber *, NSNumber *> *)screenOnAtURL:(NSURL *)url time:(NSTimeInterval)time;
 - (void)recordSystem:(SystemSample)s battery:(BatterySample)b at:(NSTimeInterval)time;
 @end

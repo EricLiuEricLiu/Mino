@@ -17,12 +17,25 @@ Manage startup in **System Settings → General → Login Items & Extensions**. 
 
 ## Menu bar
 
-Right-click or Control-click the readout to preview all four layouts with current readings. Click one to switch. Mino remembers the selection on this Mac.
+Right-click or Control-click the readout to preview all five layouts with current readings. Click one to switch. Mino remembers the selection on this Mac. Menu bar speeds use whole numbers. The Network panel retains more precision.
 
 - **Classic** shows full rate units, CPU, GPU and memory labels, battery time, and charge.
 - **Compact** keeps the labels and shortens transfer units to K, M, or G for KB/s, MB/s, or GB/s.
 - **Pairs** stacks CPU over GPU and memory over battery time and charge.
 - **Meters** replaces CPU, GPU, and memory labels with bars in that order. The three numbers underneath are percentages.
+- **Labeled Meters** puts CPU, GPU, and MEM above three horizontal meters. Open Tide for exact percentages.
+
+Battery alerts take over the readout for five seconds. The button keeps its width and stays clickable. A short animation plays on entry unless Reduce Motion is on. The readout returns with the latest readings.
+
+| Event | Alert |
+| --- | --- |
+| Drops below 20% | Yellow battery pulse |
+| Drops below 10% | Orange battery bounce |
+| Drops below 3% | Red warning triangle shake |
+| Unplugs below 100% | Blue sliding plug |
+| Reaches 100% on external power | Green shimmer |
+
+Mino waits for a change after launch. If one update crosses multiple thresholds, only the most urgent alert appears.
 
 ## Tide
 
@@ -36,7 +49,7 @@ Choose 5m, 1h, or 24h at the top of the detail panel. Each row remembers its int
 | GPU | Check utilization, allocated memory, working set budget, GPU clocks, and processes. |
 | Memory | Inspect pressure, memory usage, process footprints, paging, and swap. |
 | Network | Check transfers, ping, interfaces, addresses, and per-process rates. Hover over an interface for connection details. |
-| Battery | Hover over the rings for adapter and battery health details, the large chart for charge and power source history, or connected AirPods for their levels. |
+| Battery | Check charging intervals and hourly screen use. Hover over Battery Health at the bottom for adapter and capacity details, the large chart for expanded history, or connected AirPods for their levels. |
 | Storage | Hover over a volume for its capacity ring or the activity graph for read and write history. Click a capacity ring to open that volume in Finder. |
 | Thermals | Inspect temperatures, power, current, voltage, and frequency. Hover over a temperature or power reading for its history. |
 
@@ -66,8 +79,10 @@ Flyouts open immediately using the most recent sample. Hardware scans run separa
 
 The short detail charts retain 89 samples. Tide's five-minute interval uses 100 three-second buckets in memory. The longer charts average observations into fixed-size buckets for five time windows from one hour to 30 days. Menu bar metrics, disk activity, and swap accumulate while the display is awake. With the menu closed, the same timer schedules available storage and CPU temperature readings on a background queue about every 15 seconds. Mino reads the full sensor list when you open the menu and refreshes it while viewing Thermals or Battery. Mino saves the five longer ranges locally every 15 minutes and on normal quit. It keeps the original `~/Library/Application Support/Stats Menu` folder so existing charts carry over.
 
-Battery history also uses power notifications while the display sleeps. On launch and after a pause of at least 30 seconds, Mino checks the Mac’s local power log in the background for missing readings from the past day. It reads only timestamps, charge levels, and power source, and preserves existing samples. The log is optional and its format can change with macOS.
+Battery history also uses power notifications while the display sleeps. On launch and after a pause of at least 30 seconds, Mino checks the Mac’s local power log in the background for missing charge levels, power sources and charging states from the past day. It preserves existing samples. The log is optional and its format can change with macOS.
 
-The battery overview and expanded history each use 96 bars. The blue stripe marks external power and dashes indicate an unknown power source. Lighter bars interpolate gaps of up to a day between known readings. Estimates appear only in the chart. Longer gaps and periods outside the available history stay blank.
+The battery overview and expanded history each use 96 bars. Green strips under the graph mark intervals with observed charging. The expanded history also shows a blue stripe for external power and dashes for an unknown power source. Lighter bars interpolate gaps of up to a day between known readings. Estimates appear only in the chart. Longer gaps and periods outside the available history stay blank.
+
+Screen On Usage shows the current clock hour and the preceding 23 hours, independent of the level chart's range. Mino reads hourly display-on totals from the local power log on a background queue while Battery is open, at most once per minute. The current hour may lag until macOS updates its totals. If the log is unavailable, Mino shows that status instead of estimating usage.
 
 The app uses AppKit, Core Text, Metal, IOKit, System Configuration, and the system IOReport library. The hardware readers follow the SMC and IOReport interfaces used by [macmon](https://github.com/vladkens/macmon) and the [M4 sensor map in Stats](https://github.com/exelban/stats/blob/master/Modules/Sensors/values.swift).
