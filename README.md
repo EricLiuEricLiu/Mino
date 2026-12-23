@@ -25,7 +25,7 @@ Right-click or Control-click the readout to preview all five layouts with curren
 - **Meters** replaces CPU, GPU, and memory labels with bars in that order. The three numbers underneath are percentages.
 - **Labeled Meters** puts CPU, GPU, and MEM above three horizontal meters. Open Tide for exact percentages.
 
-Battery alerts take over the readout for five seconds. The button keeps its width and stays clickable. A short animation plays on entry unless Reduce Motion is on. The readout returns with the latest readings.
+Battery alerts appear for five seconds at the center of the display containing the pointer, including over full-screen apps. The alert lets clicks pass through and leaves keyboard focus and the live menu bar readout alone. A short animation plays on entry unless Reduce Motion is on.
 
 | Event | Alert |
 | --- | --- |

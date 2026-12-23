@@ -1,6 +1,8 @@
 #import "BatteryAlert.h"
 #import "MenuDrawing.h"
 
+static const NSSize alertSize = { 172, 30 };
+
 @implementation BatteryAlert {
     NSColor *_color;
     NSImage *_symbol;
@@ -41,10 +43,10 @@
     return alert;
 }
 
-- (NSImage *)imageWithWidth:(CGFloat)width progress:(CGFloat)progress {
-    return [NSImage imageWithSize:NSMakeSize(width, 22) flipped:NO drawingHandler:^BOOL(NSRect rect) {
-        NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect, 0, 1)
-                                                             xRadius:10 yRadius:10];
+- (NSImage *)imageAtProgress:(CGFloat)progress {
+    return [NSImage imageWithSize:alertSize flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        CGFloat radius = NSHeight(rect) / 2;
+        NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius];
         [self->_color setFill];
         [pill fill];
         [pill addClip];
@@ -54,32 +56,120 @@
             scale += .32 * sin(M_PI * t);
             break;
         case BatteryVeryLow:
-            dy = 3 * sin(4 * M_PI * t) * (1 - t);
+            dy = 4 * sin(4 * M_PI * t) * (1 - t);
             break;
         case BatteryCritical:
-            dx = 4 * sin(10 * M_PI * t) * (1 - t);
+            dx = 5 * sin(10 * M_PI * t) * (1 - t);
             break;
         case BatteryUnplugged:
-            dx = -24 * pow(1 - t, 4) + 2 * sin(2 * M_PI * t) * (1 - t);
+            dx = -38 * pow(1 - t, 4) + 3 * sin(2 * M_PI * t) * (1 - t);
             break;
         case BatteryFull: {
-            CGFloat x = (width + 50) * t - 25;
+            CGFloat x = (NSWidth(rect) + 64) * t - 32;
             NSGradient *shine = [[NSGradient alloc] initWithColors:@[
                 [NSColor colorWithWhite:1 alpha:0], [NSColor colorWithWhite:1 alpha:.65],
                 [NSColor colorWithWhite:1 alpha:0] ]];
-            [shine drawInRect:NSMakeRect(x - 25, 0, 50, 22) angle:0];
+            [shine drawInRect:NSMakeRect(x - 32, 0, 64, NSHeight(rect)) angle:0];
             break;
         }
         }
-        CGFloat fontSize = width < 130 ? 10.5 : 11;
-        NSDictionary *style = @{ NSFontAttributeName:[NSFont systemFontOfSize:fontSize weight:NSFontWeightSemibold],
+        NSDictionary *style = @{ NSFontAttributeName:[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold],
                                  NSForegroundColorAttributeName:NSColor.blackColor };
         NSSize size = [self.title sizeWithAttributes:style];
-        CGFloat left = round((width - size.width - 21) / 2);
-        NSRect slot = NSMakeRect(left + 8 + dx - 8 * scale, 11 + dy - 7 * scale, 16 * scale, 14 * scale);
+        CGFloat left = round((NSWidth(rect) - size.width - 27) / 2);
+        NSRect slot = NSMakeRect(left + 10 + dx - 10 * scale, NSMidY(rect) + dy - 9 * scale,
+                                 20 * scale, 18 * scale);
         drawMenuIcon(self->_symbol, slot);
-        [self.title drawAtPoint:NSMakePoint(left + 21, round((22 - size.height) / 2)) withAttributes:style];
+        [self.title drawAtPoint:NSMakePoint(left + 27, round((NSHeight(rect) - size.height) / 2))
+                 withAttributes:style];
         return YES;
     }];
+}
+@end
+
+@implementation BatteryAlertPanel {
+    NSImageView *_imageView;
+    BatteryAlert *_alert;
+    NSTimer *_timer;
+    NSTimeInterval _start;
+}
+
+- (instancetype)init {
+    NSRect rect = { NSZeroPoint, alertSize };
+    if ((self = [super initWithContentRect:rect
+                                 styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                   backing:NSBackingStoreBuffered defer:YES])) {
+        self.opaque = NO;
+        self.backgroundColor = NSColor.clearColor;
+        self.hasShadow = YES;
+        self.hidesOnDeactivate = NO;
+        self.ignoresMouseEvents = YES;
+        self.animationBehavior = NSWindowAnimationBehaviorNone;
+        self.level = NSScreenSaverWindowLevel - 1;
+        self.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                  NSWindowCollectionBehaviorCanJoinAllApplications |
+                                  NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                  NSWindowCollectionBehaviorStationary |
+                                  NSWindowCollectionBehaviorIgnoresCycle;
+        _imageView = [[NSImageView alloc] initWithFrame:rect];
+        _imageView.imageScaling = NSImageScaleNone;
+        self.contentView = _imageView;
+    }
+    return self;
+}
+
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+
+// NSWindow's default centering places a window above the physical midpoint.
+- (void)center {
+    NSPoint pointer = NSEvent.mouseLocation;
+    NSScreen *display = NSScreen.mainScreen;
+    for (NSScreen *screen in NSScreen.screens) {
+        if (NSPointInRect(pointer, screen.frame)) {
+            display = screen;
+            break;
+        }
+    }
+    if (display)
+        [self setFrameOrigin:NSMakePoint(round(NSMidX(display.frame) - alertSize.width / 2),
+                                         round(NSMidY(display.frame) - alertSize.height / 2))];
+}
+
+- (void)presentAlert:(BatteryAlert *)alert {
+    [_timer invalidate];
+    _alert = alert;
+    _start = NSProcessInfo.processInfo.systemUptime;
+    [_imageView setAccessibilityLabel:alert.title];
+    [self center];
+    [self advance:nil];
+    [self orderFrontRegardless];
+    NSAccessibilityPostNotificationWithUserInfo(NSApp, NSAccessibilityAnnouncementRequestedNotification,
+        @{ NSAccessibilityAnnouncementKey:alert.title, NSAccessibilityPriorityKey:@(NSAccessibilityPriorityMedium) });
+}
+
+- (void)advance:(NSTimer *)timer {
+    (void)timer;
+    NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - _start;
+    NSTimeInterval remaining = 5 - elapsed;
+    if (remaining <= 0) {
+        [self dismiss];
+        return;
+    }
+    // Once the entrance settles, the only remaining wakeup is dismissal.
+    BOOL reduce = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    CGFloat progress = reduce ? 1 : MIN(1, elapsed / .9);
+    _imageView.image = [_alert imageAtProgress:progress];
+    _timer = [NSTimer timerWithTimeInterval:progress < 1 ? 1.0 / 24 : remaining
+                                     target:self selector:@selector(advance:) userInfo:nil repeats:NO];
+    [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+}
+
+- (void)dismiss {
+    [_timer invalidate];
+    _timer = nil;
+    [self orderOut:nil];
+    _imageView.image = nil;
+    _alert = nil;
 }
 @end

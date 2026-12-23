@@ -21,9 +21,7 @@ static NSURL *powerLogURL(void) {
     SystemSample _system;
     BatterySample _battery;
     BatterySample _lastVisiblePower;
-    BatteryAlert *_alert;
-    NSTimer *_alertTimer;
-    NSTimeInterval _alertStart;
+    BatteryAlertPanel *_alertPanel;
     NSArray *_lastFields;
     ReadoutLayout _layout;
     NSTimer *_timer;
@@ -96,7 +94,8 @@ static NSURL *powerLogURL(void) {
     [self startSampling];
 }
 - (void)dismissDashboard:(NSNotification *)note {
-    (void)note;
+    if (_alertPanel.visible && [note.name isEqual:NSApplicationDidChangeScreenParametersNotification])
+        [_alertPanel center];
     [_panel close];
 }
 
@@ -356,8 +355,6 @@ static BOOL needsSectionSample(Section s) {
 }
 
 - (void)render {
-    if (_alert)
-        return;
     Readout *readout = [[Readout alloc] initWithSystem:_system battery:_battery];
     if ([readout.fields isEqual:_lastFields])
         return;
@@ -369,32 +366,6 @@ static BOOL needsSectionSample(Section s) {
     [_item.button setAccessibilityLabel:readout.accessibilityLabel];
 }
 
-- (void)clearAlert {
-    [_alertTimer invalidate];
-    _alertTimer = nil;
-    _alert = nil;
-    _lastFields = nil;
-}
-
-- (void)advanceAlert:(NSTimer *)timer {
-    (void)timer;
-    NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - _alertStart;
-    NSTimeInterval remaining = 5 - elapsed;
-    if (remaining <= 0) {
-        [self clearAlert];
-        [self render];
-        return;
-    }
-    // Animate only the entrance. The settled image needs no refresh until dismissal.
-    BOOL reduce = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
-    CGFloat progress = reduce ? 1 : MIN(1, elapsed / .9);
-    _item.button.image = [_alert imageWithWidth:_item.button.image.size.width progress:progress];
-    NSTimeInterval delay = progress < 1 ? 1.0 / 24 : remaining;
-    _alertTimer = [NSTimer timerWithTimeInterval:delay target:self selector:@selector(advanceAlert:)
-                                        userInfo:nil repeats:NO];
-    [NSRunLoop.mainRunLoop addTimer:_alertTimer forMode:NSRunLoopCommonModes];
-}
-
 - (void)samplePower {
     BatterySample previous = _battery;
     _battery = currentBattery();
@@ -404,12 +375,10 @@ static BOOL needsSectionSample(Section s) {
         return;
     BatteryAlert *event = [BatteryAlert from:_lastVisiblePower to:_battery];
     _lastVisiblePower = _battery;
-    if (event && _item.button.image) {
-        [self clearAlert];
-        _alert = event;
-        _alertStart = NSProcessInfo.processInfo.systemUptime;
-        [_item.button setAccessibilityLabel:event.title];
-        [self advanceAlert:nil];
+    if (event) {
+        if (!_alertPanel)
+            _alertPanel = [BatteryAlertPanel new];
+        [_alertPanel presentAlert:event];
     }
 }
 
@@ -480,7 +449,7 @@ static BOOL needsSectionSample(Section s) {
     if ([note.name isEqual:NSWorkspaceScreensDidWakeNotification])
         _displaySleeping = NO;
     if (_systemSleeping || _displaySleeping) {
-        [self clearAlert];
+        [_alertPanel dismiss];
         if (_timer) {
             _pausedAt = NSDate.date.timeIntervalSince1970;
             [_archive recordBattery:currentBattery() at:_pausedAt];
@@ -494,7 +463,7 @@ static BOOL needsSectionSample(Section s) {
 }
 
 - (void)applicationWillTerminate:(NSNotification *)note {
-    [self clearAlert];
+    [_alertPanel dismiss];
     [_archive checkpoint:YES];
     (void)note;
     [_panel close];

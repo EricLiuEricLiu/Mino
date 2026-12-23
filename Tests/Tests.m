@@ -100,6 +100,17 @@ static int checkHistory(void) {
 }
 
 static int checkBatteryAlerts(void) {
+    BatteryAlertPanel *panel = [BatteryAlertPanel new];
+    [panel center];
+    NSScreen *screen = panel.screen;
+    CHECK(screen && fabs(NSMidX(panel.frame) - NSMidX(screen.frame)) <= .5);
+    CHECK(fabs(NSMidY(panel.frame) - NSMidY(screen.frame)) <= .5);
+    CHECK(!panel.canBecomeKeyWindow && !panel.canBecomeMainWindow && panel.ignoresMouseEvents);
+    CHECK(!panel.hidesOnDeactivate && panel.level > NSPopUpMenuWindowLevel);
+    CHECK(panel.styleMask & NSWindowStyleMaskNonactivatingPanel);
+    CHECK(panel.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces);
+    CHECK(panel.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllApplications);
+    CHECK(panel.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary);
     BatterySample unknown = {.percent = -1}, ac = {.percent = 68, .externalPower = YES};
     BatterySample full = {.percent = 100, .externalPower = YES};
     BatterySample lostPower = {.percent = 68}, fullOnBattery = {.percent = 100};
@@ -117,8 +128,9 @@ static int checkBatteryAlerts(void) {
         BatteryAlert *alert = [BatteryAlert from:at to:below];
         NSString *level = [NSString stringWithFormat:@"%d%%", below.percent];
         CHECK(alert && alert.kind == i && [alert.title hasPrefix:level]);
-        NSImage *frame = [alert imageWithWidth:122 progress:.5];
-        CHECK(!frame.template && frame.size.width == 122 && frame.size.height == 22);
+        NSImage *frame = [alert imageAtProgress:.5];
+        CHECK(!frame.template && frame.size.width == 172 && frame.size.height == 30);
+        CHECK(NSEqualSizes(frame.size, panel.contentView.bounds.size));
     }
     BatterySample depleted = {.percent = 2};
     CHECK([BatteryAlert from:ac to:depleted].kind == BatteryCritical);
