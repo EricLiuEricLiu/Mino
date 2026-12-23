@@ -13,6 +13,8 @@ typedef struct {
   @public
     Bucket bins[Ranges][Count];
     Bucket recent[RecentCount];
+    NSTimeInterval lastTime;
+    double lastValue;
 }
 @end
 @implementation Series
@@ -94,6 +96,10 @@ typedef struct {
         series = [Series new];
         _series[key] = series;
     }
+    if (time >= series->lastTime) {
+        series->lastTime = time;
+        series->lastValue = first;
+    }
     for (NSUInteger r = 0; r <= HistoryRecent; r++) {
         int n = binCount(r);
         int64_t slot = floor(time * n / seconds[r]);
@@ -104,6 +110,13 @@ typedef struct {
         bin->second += second;
         bin->samples++;
     }
+}
+// This fallback never enters the graph or the on-disk archive.
+- (NSNumber *)recentTemperature:(NSString *)name time:(NSTimeInterval)time {
+    Series *s = _series[temperatureSeries(name)];
+    if (!s || !s->lastTime || s->lastTime > time || time - s->lastTime > 30)
+        return nil;
+    return @(s->lastValue);
 }
 - (NSData *)points:(NSString *)key range:(NSUInteger)index time:(NSTimeInterval)time {
     if (index > HistoryRecent)

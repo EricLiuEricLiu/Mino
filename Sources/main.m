@@ -16,6 +16,7 @@ static void powerSourceChanged(void *context) { [(__bridge AppDelegate *)context
     SystemSample _system;
     BatterySample _battery;
     NSArray *_lastFields;
+    ReadoutLayout _layout;
     NSTimer *_timer;
     CFRunLoopSourceRef _powerSource;
     BOOL _displaySleeping;
@@ -42,6 +43,9 @@ static void powerSourceChanged(void *context) { [(__bridge AppDelegate *)context
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     (void)note;
     _sampler = [Sampler new];
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:@"ReadoutLayout"];
+    NSUInteger layout = saved ? [Readout.layoutNames indexOfObject:saved] : NSNotFound;
+    _layout = layout == NSNotFound ? ReadoutClassic : (ReadoutLayout)layout;
     NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
                                                           inDomains:NSUserDomainMask]
                          .firstObject;
@@ -106,13 +110,16 @@ static BOOL needsSectionSample(Section s) {
     return s == Sensors || s == Network || s == Disk || s == Battery;
 }
 - (void)scheduleSectionSample {
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(collectDetails) object:nil];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(sampleAfterHover) object:nil];
     // Slide across cards without queuing a hardware/network scan for each card crossed.
     if (needsSectionSample(_activeSection))
-        [self performSelector:@selector(collectDetails)
+        [self performSelector:@selector(sampleAfterHover)
                    withObject:nil
                    afterDelay:.05
                       inModes:@[ NSRunLoopCommonModes ]];
+}
+- (void)sampleAfterHover {
+    [self collectDetails];
 }
 
 - (void)collectDetails {
@@ -135,16 +142,20 @@ static BOOL needsSectionSample(Section s) {
                 self->_detailsDate = NSDate.date.timeIntervalSinceReferenceDate;
                 [self recordDetails:details section:requested];
                 [self updateDashboard];
+                // The first reading is only a baseline. A pointer move must never cancel
+                // the second reading for clocks, cores, frame rate and process deltas.
+                if (!existing)
+                    [self performSelector:@selector(collectDetails) withObject:nil afterDelay:.30
+                                  inModes:@[ NSRunLoopCommonModes ]];
                 if (requested != self->_activeSection && needsSectionSample(self->_activeSection)) {
                     [self scheduleSectionSample];
-                } else if (!existing || (requested == Network && !self->_networkPrimed) ||
+                } else if ((requested == Network && !self->_networkPrimed) ||
                            (requested == Battery && !details.batteryHealth && !self->_healthPrimed)) {
-                    // A cold menu needs a second sample for rates and asynchronous device readings.
                     self->_networkPrimed |= requested == Network;
                     self->_healthPrimed |= requested == Battery;
-                    [self performSelector:@selector(collectDetails)
+                    [self performSelector:@selector(sampleAfterHover)
                                withObject:nil
-                               afterDelay:.8
+                               afterDelay:.5
                                   inModes:@[ NSRunLoopCommonModes ]];
                 }
             });
@@ -191,7 +202,7 @@ static BOOL needsSectionSample(Section s) {
                 first:100 * d.cores[i].doubleValue
                second:0
                  time:t];
-    if (section != Sensors && section != Battery)
+    if (d.hasRates && section != Sensors && section != Battery)
         return;
     for (NSString *key in d.temperatures)
         [_archive add:temperatureSeries(key) first:d.temperatures[key].doubleValue second:0 time:t];
@@ -217,6 +228,10 @@ static BOOL needsSectionSample(Section s) {
         if (!app)
             return;
         app->_activeSection = s;
+        if (s == Network)
+            app->_networkPrimed = NO;
+        if (s == Battery)
+            app->_healthPrimed = NO;
         if (app->_panel.visible)
             [app scheduleSectionSample];
     };
@@ -269,6 +284,7 @@ static BOOL needsSectionSample(Section s) {
     _backdrop = nil;
     [_dashboard dismissFlyouts];
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(collectDetails) object:nil];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(sampleAfterHover) object:nil];
     _dashboard = nil;
     if (_outsideClick) {
         [NSEvent removeMonitor:_outsideClick];
@@ -278,12 +294,35 @@ static BOOL needsSectionSample(Section s) {
     _panel = nil;
 }
 
+- (void)selectReadout:(NSMenuItem *)item {
+    if (item.tag < 0 || item.tag >= (NSInteger)Readout.layoutNames.count)
+        return;
+    _layout = item.tag;
+    [NSUserDefaults.standardUserDefaults setObject:Readout.layoutNames[_layout] forKey:@"ReadoutLayout"];
+    _lastFields = nil;
+    [self render];
+}
+
+- (NSMenu *)readoutMenu {
+    NSMenu *menu = menuAppCommands();
+    Readout *readout = [[Readout alloc] initWithSystem:_system battery:_battery];
+    [menu insertItem:NSMenuItem.separatorItem atIndex:0];
+    for (NSUInteger i = 0; i < Readout.layoutNames.count; i++) {
+        NSMenuItem *item = [menu insertItemWithTitle:Readout.layoutNames[i]
+                                              action:@selector(selectReadout:) keyEquivalent:@"" atIndex:i];
+        item.target = self;
+        item.tag = i;
+        item.state = _layout == (ReadoutLayout)i ? NSControlStateValueOn : NSControlStateValueOff;
+        item.image = [readout imageForLayout:i];
+    }
+    return menu;
+}
+
 - (void)statusClick:(id)sender {
     NSEvent *event = NSApp.currentEvent;
     if (event.type == NSEventTypeRightMouseUp || (event.modifierFlags & NSEventModifierFlagControl)) {
         [_panel close];
-        NSMenu *menu = menuAppCommands();
-        [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -2) inView:sender];
+        [[self readoutMenu] popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -2) inView:sender];
     } else if (_panel.visible) {
         [_panel close];
     } else {
@@ -303,7 +342,7 @@ static BOOL needsSectionSample(Section s) {
     if ([readout.fields isEqual:_lastFields])
         return;
     _lastFields = readout.fields;
-    NSImage *image = readout.image;
+    NSImage *image = [readout imageForLayout:_layout];
     if (_item.length != image.size.width + 5)
         _item.length = image.size.width + 5;
     _item.button.image = image;

@@ -152,11 +152,14 @@ static NSDictionary *vpnStatus(NSString *serviceID) {
         row.download = (received - MIN(received, [previous[0] unsignedLongLongValue])) / elapsed;
         [rows addObject:row];
     }
+    BOOL baseline = !_traffic || elapsed > 10;
     _traffic = next;
     _trafficTime = now;
     [rows sortUsingComparator:^NSComparisonResult(ProcessRow *a, ProcessRow *b) {
         return [@(b.upload + b.download) compare:@(a.upload + a.download)];
     }];
+    if (baseline)
+        return nil;
     return [rows subarrayWithRange:NSMakeRange(0, MIN(5, rows.count))];
 }
 - (void)update:(Details *)details {
@@ -224,6 +227,8 @@ static NSDictionary *vpnStatus(NSString *serviceID) {
         @"interfaces" : interfaces,
         @"addresses" : addresses,
         @"country" : country ?: @"",
+        @"lookingUp" : @(addresses.count && !external.count &&
+                         NSProcessInfo.processInfo.systemUptime - _lastLookup < 3),
         @"publicAddresses" : external
     };
     details.networkProcesses = [self processes];

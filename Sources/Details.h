@@ -46,7 +46,7 @@ NSString *elapsedDescription(NSTimeInterval seconds);
 @property double efficiencyGHz, performanceGHz, busVoltage, ssdHealth, ssdTemperature;
 @property uint64_t dataUsed, rawFree, pageIns, pageOuts;
 @property(readonly) uint64_t usedBytes, purgeableBytes;
-@property BOOL hasPaging;
+@property BOOL hasPaging, hasRates, checkingHealth;
 @property(copy) NSDictionary *network;
 @property(copy) NSArray<ProcessRow *> *networkProcesses;
 @property NSTimeInterval boot, awake;

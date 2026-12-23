@@ -71,6 +71,8 @@ static int checkHistory(void) {
                            .writeRate = 41000};
     [history recordSystem:sample battery:(BatterySample){.percent = 85, .externalPower = YES} at:t];
     [history add:temperatureSeries(@"Battery") first:35 second:0 time:t];
+    CHECK([[history recentTemperature:@"Battery" time:t + 29] isEqual:@35]);
+    CHECK([history recentTemperature:@"Battery" time:t + 31] == nil);
     [history checkpoint:YES];
     History *reopened = [[History alloc] initWithArchiveAtURL:url];
     [NSFileManager.defaultManager removeItemAtURL:url error:nil];
@@ -172,7 +174,7 @@ static NSView *firstSubviewOfClass(NSView *view, Class type) {
 
 // Isolate the first Memory ring from the desktop material when measuring its two diameters.
 static int checkMemoryRing(NSView *view) {
-    NSRect area = NSMakeRect(12, 12, NSWidth(view.bounds) / 2 - 12, 104);
+    NSRect area = NSMakeRect(12, 215, NSWidth(view.bounds) / 2 - 12, 104);
     if (@available(macOS 26, *)) {
         NSGlassEffectView *glass = (NSGlassEffectView *)firstSubviewOfClass(view, NSGlassEffectView.class);
         CHECK(glass.contentView != nil);
@@ -333,6 +335,10 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     parent.releasedWhenClosed = NO;
     [dashboard sizeForScreen:NSScreen.mainScreen];
     Details *d = [Details new];
+    [dashboard.archive add:@"Airflow 1" first:37 second:0 time:NSDate.date.timeIntervalSince1970];
+    d.hasRates = YES;
+    d.temperatures = @{@"CPU Efficiency Core 1":@42, @"CPU Performance Core 1":@53, @"Wi-Fi":@48};
+    d.diskProcesses = @[[ProcessRow new]];
     d.accessories = @{@"Left" : @74, @"Case" : @100, @"Right" : @72};
     d.batteryHealth = @85;
     d.energyMode = @"Automatic";
@@ -389,12 +395,12 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     }
     NSArray *ids = @[@(CPU), @(GPU), @(Memory), @(Network), @(Battery), @(Disk), @(Sensors)];
     NSArray *children = canvas.accessibilityChildren;
-    CHECK(children.count == ids.count + 2);
+    CHECK(children.count == ids.count + 1);
+    CHECK(NSHeight(canvas.bounds) < 360);
+    CHECK(firstSubviewOfClass(canvas, NSSegmentedControl.class) == nil);
     CHECK([[children.lastObject accessibilityLabel] isEqual:menuAppName()]);
-    NSSegmentedControl *period = children[ids.count];
-    CHECK(period.segmentCount == 3 && period.selectedSegment == 1);
-    CHECK([canvas hitTest:[period convertPoint:NSMakePoint(NSMidX(period.bounds), NSMidY(period.bounds))
-                                        toView:canvas.superview]] == period);
+    NSSegmentedControl *period = nil;
+    NSRect top = NSInsetRect(canvas.visibleRect, 8, 8);
     NSDictionary *controls = [NSDictionary dictionaryWithObjects:[children subarrayWithRange:NSMakeRange(0, ids.count)]
                                                         forKeys:ids];
     NSMenuItem *quit = [menuAppCommands() itemAtIndex:0];
@@ -402,33 +408,31 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     CHECK(quit.action == @selector(terminate:) && [quit.keyEquivalent isEqual:@"q"]);
     for (NSNumber *number in ids) {
         Section section = number.integerValue;
-        if (section == Memory || section == GPU) {
-            NSRect row = [controls[number] accessibilityFrameInParentSpace];
-            [canvas mouseMoved:pointerEvent(canvas, row, NSEventTypeMouseMoved, NSEventModifierFlagOption)];
-            NSRect top = NSInsetRect(canvas.visibleRect, 8, 8);
-            CHECK(checkAlignment(canvas, top, menuChild(parent)) == 0);
-            [canvas mouseMoved:pointerEvent(canvas, row, NSEventTypeMouseMoved, 0)];
-            CHECK(checkAlignment(canvas, row, menuChild(parent)) == 0);
-            CHECK(canvas.highlightedSection == (NSUInteger)section);
-            NSWindow *hovered = menuChild(parent);
-            CHECK(hovered.visible);
-            CHECK(NSWidth(hovered.frame) == (section == Memory ? 270 : 272));
-        }
+        NSRect row = [controls[number] accessibilityFrameInParentSpace];
+        [canvas mouseMoved:pointerEvent(canvas, row, NSEventTypeMouseMoved, 0)];
+        CHECK(canvas.highlightedSection == (NSUInteger)section);
+        CHECK(checkAlignment(canvas, top, menuChild(parent)) == 0);
         CHECK([controls[number] accessibilityPerformPress]);
         NSWindow *flyout = menuChild(parent);
         CHECK(flyout.visible && !flyout.hasShadow && parent.childWindows.count == 2);
         [flyout.contentView layoutSubtreeIfNeeded];
         CHECK(!flyout.keyWindow && !parent.keyWindow);
         CHECK(canvas.highlightedSection == (NSUInteger)section);
-        NSRect row = [controls[number] accessibilityFrameInParentSpace];
-        CHECK(checkAlignment(canvas, row, flyout) == 0);
+        CHECK(checkAlignment(canvas, top, flyout) == 0);
         CHECK(checkBackdrop(background, parent) == 0);
         NSView *detail = [(NSScrollView *)flyout.contentView documentView];
-        CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) >= 170);
+        CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) == NSWidth(canvas.bounds));
+        CHECK(detail.subviews.count == 1);
+        period = (NSSegmentedControl *)firstSubviewOfClass(detail, NSSegmentedControl.class);
+        CHECK(period.segmentCount == 3);
+        CHECK([detail hitTest:[period convertPoint:NSMakePoint(NSMidX(period.bounds), NSMidY(period.bounds))
+                                              toView:detail.superview]] == period);
         NSString *summary = panelText(detail);
         if (section == CPU || section == GPU) {
-            CHECK([summary hasPrefix:section == CPU ? @"CPU" : @"GPU"]);
-            CHECK([summary containsString:@"Load"] && [summary containsString:@"Uptime"]);
+            CHECK([summary containsString:section == CPU ? @"CPU Processes" : @"GPU Processes"]);
+            CHECK([summary containsString:@"Load"] == (section == CPU));
+            CHECK([summary containsString:@"Uptime"] == (section == CPU));
+            CHECK(period.selectedSegment == 1);
         }
         if (section == Memory) {
             CHECK(checkMemoryRing(detail) == 0);
@@ -447,7 +451,7 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
             CHECK([summary containsString:@"Automatic"] &&
                   [summary containsString:@"Using Significant Energy"]);
             CHECK([summary containsString:@"85%"]);
-            NSString *health = panelText(hoverPanel(detail, 45, 55));
+            NSString *health = panelText(hoverPanel(detail, 45, 258));
             CHECK([health containsString:@"65 W"] && [health containsString:@"Normal"]);
             CHECK([health
                 containsString:[NSNumberFormatter localizedStringFromNumber:@5088
@@ -455,36 +459,33 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
             CHECK([panelText(hoverPanel(detail, 45, 161)) containsString:@"Battery"]);
         }
         if (section == Disk) {
+            CHECK([summary containsString:@"0 B/s"]);
             CHECK([summary containsString:@"Network Disks"] && [summary containsString:@"Media"]);
-            NSString *storage = panelText(hoverPanel(detail, 50, 25));
+            NSString *storage = panelText(hoverPanel(detail, 50, 228));
             CHECK([storage containsString:@"94%"] && [storage containsString:@"895.2 GB"]);
             CHECK([storage containsString:@"64.5 GB"]);
-            CHECK([panelText(hoverPanel(detail, 50, 85)) containsString:@"1.5 GB"]);
-            CHECK([panelText(hoverPanel(detail, 50, 142)) containsString:@"Disk Activity"]);
+            CHECK([panelText(hoverPanel(detail, 50, 288)) containsString:@"1.5 GB"]);
+            CHECK([panelText(hoverPanel(detail, 50, 345)) containsString:@"Disk Activity"]);
         }
         if (section == Network) {
             CHECK([summary containsString:@"Ping"]);
             CHECK([summary containsString:@"192.0.2.1"] && [summary containsString:@"2001:db8::1"]);
-            NSString *wifi = panelText(hoverPanel(detail, 38, 179));
+            NSString *wifi = panelText(hoverPanel(detail, 38, 382));
             CHECK([wifi containsString:@"37 dB"] && [wifi containsString:@"255.255.255.0"]);
         }
+        if (section == Sensors) {
+            CHECK([summary containsString:@"CPU Efficiency Core 1 42°"]);
+            CHECK([summary containsString:@"Airflow 1 ~37°"] && [summary containsString:@"last 30 s"]);
+            CHECK([panelText(hoverPanel(detail, 44, 333)) containsString:@"CPU Efficiency Core 1"]);
+            CHECK([panelText(hoverPanel(detail, 250, 405)) containsString:@"Wi-Fi"]);
+        }
         if (section == CPU) {
-            NSPoint point = [detail convertPoint:NSMakePoint(50, 40) toView:nil];
-            NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
-                                               location:point
-                                          modifierFlags:0
-                                              timestamp:NSProcessInfo.processInfo.systemUptime
-                                           windowNumber:flyout.windowNumber
-                                                context:nil
-                                            eventNumber:0
-                                             clickCount:0
-                                               pressure:0];
-            [detail mouseMoved:move];
+            NSRect plot = NSMakeRect(24, 98, NSWidth(detail.bounds) - 48, 79);
+            [detail mouseMoved:pointerEvent(detail, plot, NSEventTypeMouseMoved, 0)];
             // Opening either level must finish in the input event, without a dwell timer.
             NSWindow *chart = menuChild(flyout);
             CHECK(chart.visible && !chart.hasShadow && parent.childWindows.count == 2);
-            CHECK(checkAlignment(detail, [detail.accessibilityChildren.firstObject accessibilityFrameInParentSpace],
-                                 chart) == 0);
+            CHECK(checkAlignment(detail, plot, chart) == 0);
             CHECK(checkBackdrop(background, parent) == 0);
             NSView *graph = [(NSScrollView *)chart.contentView documentView];
             NSPopUpButton *selector = (NSPopUpButton *)firstSubviewOfClass(graph, NSPopUpButton.class);
@@ -503,7 +504,7 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     [canvas mouseDown:pointerEvent(canvas, batteryRect, NSEventTypeLeftMouseDown, 0)];
     [canvas mouseMoved:pointerEvent(canvas, cpuRect, NSEventTypeMouseMoved, 0)];
     CHECK(canvas.highlightedSection == Battery);
-    [canvas mouseMoved:pointerEvent(canvas, NSMakeRect(25, 30, 40, 20), NSEventTypeMouseMoved, 0)];
+    [canvas mouseMoved:pointerEvent(canvas, NSMakeRect(25, 302, 40, 20), NSEventTypeMouseMoved, 0)];
     CHECK(canvas.highlightedSection == NSNotFound && period.selectedSegment == 0);
     [canvas mouseMoved:pointerEvent(canvas, cpuRect, NSEventTypeMouseMoved, 0)];
     CHECK(canvas.highlightedSection == CPU && period.selectedSegment == 1);
@@ -513,7 +514,7 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     CHECK([controls[@(Network)] accessibilityPerformPress]);
     NSWindow *right = menuChild(parent);
     CHECK(NSMinX(right.frame) > NSMinX(parent.frame));
-    CHECK(checkAlignment(canvas, [controls[@(Network)] accessibilityFrameInParentSpace], right) == 0);
+    CHECK(checkAlignment(canvas, top, right) == 0);
     [dashboard dismissFlyouts];
     CHECK(parent.childWindows.count == 1 && background.visible);
     CHECK(checkBackdrop(background, parent) == 0);
@@ -543,6 +544,13 @@ int main(void) {
         CHECK(checkReadoutInk(image, NSAppearanceNameAqua, 0) == 0);
         CHECK(checkReadoutInk(image, NSAppearanceNameDarkAqua, 1) == 0);
         CGFloat referenceWidth = image.size.width;
+        CHECK(Readout.layoutNames.count == 4);
+        for (ReadoutLayout layout = ReadoutCompact; layout <= ReadoutMeters; layout++) {
+            NSImage *option = [readout imageForLayout:layout];
+            CHECK(option.size.height == 22 && option.size.width < referenceWidth);
+            CHECK(checkReadoutInk(option, NSAppearanceNameAqua, 0) == 0);
+            CHECK(checkReadoutInk(option, NSAppearanceNameDarkAqua, 1) == 0);
+        }
 
         sample.upload = 6123456;
         sample.download = 0;

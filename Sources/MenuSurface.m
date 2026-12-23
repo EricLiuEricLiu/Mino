@@ -13,7 +13,7 @@ NSMenu *menuAppCommands(void) {
     return menu;
 }
 
-static const CGFloat sectionCornerRadius = 11;
+static const CGFloat sectionCornerRadius = 22;
 static const CGFloat backdropExpansion = 156;
 
 // Distances are negative inside a panel. The shadow starts fading under the glass,
@@ -294,113 +294,63 @@ static id graduatedBlur(CALayer *layer, id blur, id mask) {
 
 @interface SectionContent : FlippedMenuView
 @property(weak) MenuCanvas *canvas;
-@property NSUInteger index;
-@property NSRect cardFrame;
+
 @end
 @implementation SectionContent
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
-    CGFloat radius = _canvas.unified ? 22 : sectionCornerRadius;
+    CGFloat radius = sectionCornerRadius;
     NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:radius yRadius:radius];
     NSGradient *wash = [[NSGradient alloc]
         initWithStartingColor:[NSColor colorWithSRGBRed:.14 green:.21 blue:.31 alpha:.85]
                   endingColor:[NSColor colorWithSRGBRed:.06 green:.11 blue:.19 alpha:.89]];
     [wash drawInBezierPath:shape angle:62];
-    if (!_canvas.unified && _canvas.highlightedSection == _index) {
-        [[NSColor colorWithWhite:1 alpha:.16] setFill];
-        [shape fill];
-    }
     // The shared renderers and hit targets use document coordinates, including while scrolling.
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform *offset = [NSAffineTransform transform];
-    [offset translateXBy:-NSMinX(_cardFrame) yBy:-NSMinY(_cardFrame)];
+    [offset translateXBy:-8 yBy:-8];
     [offset concat];
-    [_canvas drawSectionAtIndex:_index inFrame:_cardFrame];
+    [_canvas drawSheet:NSInsetRect(_canvas.bounds, 8, 8)];
     [NSGraphicsContext restoreGraphicsState];
 }
 @end
 
-@implementation MenuCanvas {
-    FlippedMenuView *_stack;
-    NSMutableArray<NSView *> *_surfaces;
-    NSMutableArray<SectionContent *> *_contents;
-}
-- (void)setHighlightedSection:(NSUInteger)index {
-    if (_highlightedSection == index)
-        return;
-    if (_highlightedSection < _contents.count)
-        _contents[_highlightedSection].needsDisplay = YES;
-    _highlightedSection = index;
-    if (index < _contents.count)
-        _contents[index].needsDisplay = YES;
-}
+@implementation MenuCanvas
 - (BOOL)isFlipped {
     return YES;
 }
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         _highlightedSection = NSNotFound;
-        _surfaces = [NSMutableArray array];
-        _contents = [NSMutableArray array];
-        _stack = [[FlippedMenuView alloc] initWithFrame:self.bounds];
-        _stack.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        if (@available(macOS 26, *)) {
-            NSGlassEffectContainerView *group =
-                [[NSGlassEffectContainerView alloc] initWithFrame:self.bounds];
-            group.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-            group.contentView = _stack;
-            [self addSubview:group];
-        } else {
-            [self addSubview:_stack];
-        }
-    }
-    return self;
-}
-- (NSView *)contentForSection:(NSUInteger)index frame:(NSRect)frame {
-    if (index == _contents.count) {
+        NSRect panel = NSInsetRect(self.bounds, 8, 8);
         SectionContent *content =
-            [[SectionContent alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(frame), NSHeight(frame))];
+            [[SectionContent alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(panel), NSHeight(panel))];
         content.canvas = self;
-        content.index = index;
         content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        _sheet = content;
         NSView *surface;
         if (@available(macOS 26, *)) {
-            NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:frame];
-            // Regular glass casts a shadow that gets cut off at the scroll view's bounds.
+            NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:panel];
             glass.style = NSGlassEffectViewStyleClear;
-            glass.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-            glass.cornerRadius = self.unified ? 22 : sectionCornerRadius;
+            glass.cornerRadius = sectionCornerRadius;
             glass.contentView = content;
             surface = glass;
         } else {
-            NSVisualEffectView *frost = [[NSVisualEffectView alloc] initWithFrame:frame];
-            frost.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+            NSVisualEffectView *frost = [[NSVisualEffectView alloc] initWithFrame:panel];
             frost.blendingMode = NSVisualEffectBlendingModeWithinWindow;
             frost.material = NSVisualEffectMaterialMenu;
             frost.state = NSVisualEffectStateActive;
             frost.wantsLayer = YES;
-            frost.layer.cornerRadius = self.unified ? 22 : sectionCornerRadius;
+            frost.layer.cornerRadius = sectionCornerRadius;
             frost.layer.masksToBounds = YES;
             [frost addSubview:content];
             surface = frost;
         }
-        [_stack addSubview:surface];
-        [_surfaces addObject:surface];
-        [_contents addObject:content];
+        surface.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        surface.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [self addSubview:surface];
     }
-    NSView *surface = _surfaces[index];
-    surface.hidden = NSIsEmptyRect(frame);
-    if (!NSEqualRects(surface.frame, frame))
-        surface.frame = frame;
-    SectionContent *content = _contents[index];
-    content.cardFrame = frame;
-    content.needsDisplay = YES;
-    return content;
-}
-- (void)finishSections:(NSUInteger)count {
-    // The same flyout switches pages on hover. Reuse its native effects for the life of that menu.
-    for (NSUInteger i = count; i < _surfaces.count; i++)
-        _surfaces[i].hidden = YES;
+    return self;
 }
 - (NSView *)hitTest:(NSPoint)point {
     NSView *hit = [super hitTest:point];
@@ -409,8 +359,7 @@ static id graduatedBlur(CALayer *layer, id blur, id mask) {
             return hit;
     return hit ? self : nil;
 }
-- (void)drawSectionAtIndex:(NSUInteger)index inFrame:(NSRect)frame {
-    (void)index;
+- (void)drawSheet:(NSRect)frame {
     (void)frame;
 }
 @end

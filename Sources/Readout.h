@@ -5,7 +5,13 @@ NSString *memorySize(double bytes);
 NSString *transferRate(double bytes);
 NSString *batteryStatus(BatterySample battery);
 
+typedef NS_ENUM(NSInteger, ReadoutLayout) {
+    ReadoutClassic, ReadoutCompact, ReadoutPairs, ReadoutMeters
+};
+
 @interface Readout : NSObject
+@property(class, nonatomic, readonly) NSArray<NSString *> *layoutNames;
+- (NSImage *)imageForLayout:(ReadoutLayout)layout;
 - (instancetype)initWithSystem:(SystemSample)system battery:(BatterySample)battery;
 @property(nonatomic, readonly) NSImage *image;
 @property(nonatomic, readonly) NSString *accessibilityLabel;

@@ -105,6 +105,92 @@ static void drawArrow(CGFloat center, BOOL up) {
                          _fields[0], _fields[1], _fields[2], _fields[3], _fields[4], _fields[6], _fields[5]];
 }
 
++ (NSArray<NSString *> *)layoutNames {
+    return @[ @"Classic", @"Compact", @"Pairs", @"Meters" ];
+}
+
+// The narrow layouts use K, M and G for the same decimal byte rates as Classic.
+static NSString *shortRate(NSString *rate) {
+    return [[rate stringByReplacingOccurrencesOfString:@"B/s" withString:@""]
+                  stringByReplacingOccurrencesOfString:@" " withString:@""];
+}
+
+static void meter(NSString *percent, CGFloat x, CGFloat width) {
+    NSBezierPath *track = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x, 15, width, 3)
+                                                          xRadius:1.5 yRadius:1.5];
+    [[NSColor.textColor colorWithAlphaComponent:.32] setFill];
+    [track fill];
+    if (![percent hasSuffix:@"%"])
+        return;
+    [NSGraphicsContext saveGraphicsState];
+    [track addClip];
+    [NSColor.textColor setFill];
+    NSRectFill(NSMakeRect(x, 15, width * percent.doubleValue / 100, 3));
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+- (NSImage *)imageForLayout:(ReadoutLayout)layout {
+    if (layout < ReadoutCompact || layout > ReadoutMeters)
+        return self.image;
+    NSArray *f = _fields;
+    NSArray *rates = @[shortRate(f[0]), shortRate(f[1])];
+    NSDictionary *small = textStyle(9), *label = textStyle(8), *value = textStyle(10);
+    CGFloat edge = MAX(36, 9 + ceil(MAX([rates[0] sizeWithAttributes:small].width,
+                                        [rates[1] sizeWithAttributes:small].width)));
+    CGFloat start = edge + 6;
+    BOOL pairs = layout == ReadoutPairs;
+    NSMutableArray<NSString *> *numbers = [NSMutableArray array];
+    CGFloat number = ceil([@"99%" sizeWithAttributes:small].width);
+    CGFloat pitch = layout == ReadoutMeters ? 21 : 25;
+    for (NSUInteger i = 2; i <= 4; i++) {
+        NSString *reading = f[i];
+        if (layout == ReadoutMeters)
+            reading = [reading stringByReplacingOccurrencesOfString:@"%" withString:@""];
+        [numbers addObject:reading];
+        number = MAX(number, ceil([f[i] sizeWithAttributes:small].width));
+        pitch = MAX(pitch, ceil([reading sizeWithAttributes:value].width) + 4);
+    }
+    CGFloat time = MAX(20, ceil([f[5] sizeWithAttributes:small].width));
+    CGFloat charge = MAX(number, ceil([f[6] sizeWithAttributes:small].width));
+    CGFloat power = start + pitch * 3;
+    CGFloat end = pairs ? start + 21 + number + 6 + time + 3 + charge : power + MAX(charge, time);
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(end, 22) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        (void)rect;
+        CGContextSetTextMatrix(NSGraphicsContext.currentContext.CGContext, CGAffineTransformIdentity);
+        [NSColor.textColor setStroke];
+        drawArrow(16.5, YES);
+        drawArrow(5.5, NO);
+        drawText(rates[0], small, edge, 13, YES);
+        drawText(rates[1], small, edge, 2, YES);
+        if (pairs) {
+            CGFloat first = start + 21 + number;
+            drawText(@"CPU", label, start, 13.5, NO);
+            drawText(@"GPU", label, start, 2.5, NO);
+            drawText(f[2], small, first, 13, YES);
+            drawText(f[3], small, first, 2, YES);
+            drawText(@"MEM", label, first + 6, 13.5, NO);
+            drawText(f[5], small, first + 6, 2, NO);
+            drawText(f[4], small, end, 13, YES);
+            drawText(f[6], small, end, 2, YES);
+        } else {
+            NSArray *names = @[@"CPU", @"GPU", @"MEM"];
+            for (NSUInteger i = 0; i < names.count; i++) {
+                CGFloat middle = start + pitch * (i + .5) - 2;
+                if (layout == ReadoutMeters)
+                    meter(f[i + 2], middle - 8, 16);
+                else
+                    drawText(names[i], label, middle - [names[i] sizeWithAttributes:label].width / 2, 13.5, NO);
+                drawText(numbers[i], value, middle - [numbers[i] sizeWithAttributes:value].width / 2, 2, NO);
+            }
+            drawText(f[5], small, end, 13, YES);
+            drawText(f[6], small, end, 2, YES);
+        }
+        return YES;
+    }];
+    image.template = NO;
+    return image;
+}
+
 - (NSImage *)image {
     static NSDictionary *small, *label, *value;
     static dispatch_once_t once;

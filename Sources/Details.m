@@ -171,6 +171,7 @@ static NSString *energyMode(void) {
     NSDictionary *_levels;
     NSString *_ping, *_condition, *_mode;
     NSNumber *_maximumCapacity;
+    BOOL _checkingHealth;
     NSTimeInterval _nextBluetooth, _nextPing, _nextHealth;
 }
 + (instancetype)shared {
@@ -210,6 +211,7 @@ static NSString *energyMode(void) {
         }
         if (health && now >= _nextHealth) {
             _nextHealth = now + 60;
+            _checkingHealth = YES;
             dispatch_async(queue, ^{
                 NSDictionary *values = batteryHealth();
                 NSString *condition = values[@"sppower_battery_health"];
@@ -219,9 +221,11 @@ static NSString *energyMode(void) {
                     self->_condition = [condition isEqual:@"Good"] ? @"Normal" : condition;
                     self->_maximumCapacity = capacity.intValue > 0 ? @(capacity.intValue) : nil;
                     self->_mode = mode;
+                    self->_checkingHealth = NO;
                 }
             });
         }
+        details.checkingHealth = _checkingHealth;
     }
 }
 @end
@@ -300,6 +304,7 @@ static void diskHealth(Details *d) {
     pid_t *pids = storage.mutableBytes;
     int count = MIN(capacity, proc_listallpids(pids, (int)storage.length));
     uint64_t now = mach_absolute_time();
+    d.hasRates = _lastTime != 0 && now > _lastTime;
     double elapsedTicks = now - _lastTime;
     NSUInteger cores = MAX(1, NSProcessInfo.processInfo.activeProcessorCount);
     BOOL useCoalitionFootprint = NO;
@@ -360,7 +365,7 @@ static void diskHealth(Details *d) {
     _times = next;
     _lastTime = now;
     // Some macOS builds return zero for CPU and ANE energy between IOReport updates.
-    if (section == Sensors || section == Battery) {
+    if (section == Sensors || section == Battery || !_last) {
         NSMutableDictionary *watts = [d.watts mutableCopy];
         if (cpuWatts > 0 && ![watts[@"CPU"] doubleValue])
             watts[@"CPU"] = @(cpuWatts);
@@ -370,15 +375,15 @@ static void diskHealth(Details *d) {
     }
     NSArray *rows = groups.allValues;
     NSMutableArray *metrics = [@[ @"cpu", @"gpu", @"bytes" ] mutableCopy];
-    if (section == Battery)
+    if (section == Battery || !_last.hasRates)
         [metrics addObject:@"watts"];
-    if (section == Disk)
+    if (section == Disk || !_last.hasRates)
         [metrics addObject:@"diskRate"];
     for (NSString *metric in metrics) {
         BOOL disk = [metric isEqual:@"diskRate"];
         NSMutableArray *sort = [NSMutableArray arrayWithObject:
             [NSSortDescriptor sortDescriptorWithKey:metric ascending:NO]];
-        // During idle intervals keep real disk users in the list, with dashes in both rate columns.
+        // Keep disk users visible when their measured throughput drops to zero.
         if (disk)
             [sort addObject:[NSSortDescriptor sortDescriptorWithKey:@"totalIO" ascending:NO]];
         NSArray *sorted = [rows sortedArrayUsingDescriptors:sort];
@@ -445,7 +450,7 @@ static void diskHealth(Details *d) {
     d.busVoltage = _last ? _last.busVoltage : NAN;
     d.network = _last.network;
     d.networkProcesses = _last.networkProcesses;
-    if (section == Sensors || section == Battery) {
+    if (!_last || section == Sensors || section == Battery) {
         d.temperatures = [_hardware temperatures];
         d.watts = [_hardware powerReadings];
         d.busVoltage = [_hardware busVoltage];
@@ -454,7 +459,7 @@ static void diskHealth(Details *d) {
     d.diskProcesses = _last.diskProcesses;
     d.energyProcesses = _last.energyProcesses;
     d.energyApps = _last.energyApps;
-    if (section == Disk) {
+    if (!_last || section == Disk) {
         diskHealth(d);
         d.networkDisks = networkDisks();
     }
@@ -502,7 +507,7 @@ static void diskHealth(Details *d) {
         d.power = CFBridgingRelease(values);
         IOObjectRelease(battery);
     }
-    [[PeripheralReadings shared] fill:d includeHealth:section == Battery];
+    [[PeripheralReadings shared] fill:d includeHealth:!_last || section == Battery];
     _last = d;
     return d;
 }
