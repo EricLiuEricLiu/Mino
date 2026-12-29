@@ -1,0 +1,19 @@
+{
+    "fill" : { "solid" : "extended-srgb:0.00000,0.40000,0.78000,1.00000" },
+    "groups" : [
+        {
+            "layers" : [
+                {
+                    "image-name" : "Glacier.png",
+                    "name" : "Glacier",
+                    "glass" : false,
+                    "position" : { "scale" : 0.945, "translation-in-points" : [0, 0] }
+                }
+            ],
+            "lighting" : "individual",
+            "shadow" : { "kind" : "neutral", "opacity" : 0.0 },
+            "translucency" : { "enabled" : false, "value" : 0.0 }
+        }
+    ],
+    "supported-platforms" : { "squares" : [ "macOS" ] }
+}

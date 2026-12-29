@@ -3,6 +3,8 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>Mino</string>
+    <key>CFBundleIconFile</key><string>Glacier</string>
+    <key>CFBundleIconName</key><string>Glacier</string>
     <key>CFBundleIdentifier</key><string>local.statsmenu.app</string>
     <key>CFBundleName</key><string>Mino</string>
     <key>CFBundlePackageType</key><string>APPL</string>
