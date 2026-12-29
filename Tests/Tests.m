@@ -386,6 +386,42 @@ static NSEvent *pointerEvent(NSView *canvas, NSRect row, NSEventType type, NSEve
                            eventNumber:0 clickCount:0 pressure:0];
 }
 
+static dispatch_semaphore_t estimateStarted, releaseEstimate;
+
+@interface SlowVolume : Details
+@end
+@implementation SlowVolume
++ (NSNumber *)readPurgeableEstimate {
+    dispatch_semaphore_signal(estimateStarted);
+    if (dispatch_semaphore_wait(releaseEstimate, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)))
+        return @0;
+    return @12345;
+}
+@end
+
+static int checkVolumeSampling(void) {
+    estimateStarted = dispatch_semaphore_create(0);
+    releaseEstimate = dispatch_semaphore_create(0);
+    SlowVolume *first = [SlowVolume new];
+    [first readVolumeCapacity];
+    CHECK(dispatch_semaphore_wait(estimateStarted, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
+    CHECK(first.capacity && first.rawFree <= first.capacity && first.available == first.rawFree);
+    CHECK(!first.hasPurgeableEstimate);
+    for (int i = 0; i < 10; i++) {
+        SlowVolume *next = [SlowVolume new];
+        [next readVolumeCapacity];
+        CHECK(next.capacity == first.capacity && next.available == next.rawFree && !next.hasPurgeableEstimate);
+    }
+    dispatch_semaphore_signal(releaseEstimate);
+    for (int i = 0; i < 100 && !first.hasPurgeableEstimate; i++) {
+        usleep(10000);
+        [first readVolumeCapacity];
+    }
+    CHECK(first.hasPurgeableEstimate && first.purgeableBytes == MIN(12345ULL, first.capacity - first.rawFree));
+    CHECK(dispatch_semaphore_wait(estimateStarted, DISPATCH_TIME_NOW) != 0);
+    return 0;
+}
+
 static int checkFlyouts(SystemSample sample, BatterySample battery) {
     Dashboard *dashboard = [Dashboard new];
     dashboard.archive = [History new];
@@ -429,6 +465,7 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     d.networkDisks = @[ volume ];
     d.ssdHealth = 94;
     d.capacity = 994662584320;
+    d.hasPurgeableEstimate = YES;
     d.dataUsed = 915110000000;
     d.available = 64507671084;
     d.rawFree = 44562513920;
@@ -528,6 +565,8 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         CHECK(checkAlignment(canvas, top, flyout) == 0);
         CHECK(checkBackdrop(background, parent) == 0);
         NSView *detail = [(NSScrollView *)flyout.contentView documentView];
+        // Force the header and its fractional-size unit font to draw before the next hover.
+        [detail display];
         CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) == NSWidth(canvas.bounds));
         for (id element in detail.accessibilityChildren)
             CHECK(![element isKindOfClass:NSButton.class]);
@@ -728,6 +767,7 @@ int main(void) {
         SystemSample reset = [sampler sample];
         CHECK(reset.cpu == -1 && isnan(reset.readRate) && isnan(reset.writeRate));
         CHECK(checkHistory() == 0);
+        CHECK(checkVolumeSampling() == 0);
         CHECK(checkBatteryAlerts() == 0);
         CHECK(checkChargeHistory() == 0);
         CHECK(checkScrollFade() == 0);

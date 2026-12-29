@@ -43,7 +43,7 @@ NSFont *menuDisplayFont(CGFloat size) {
         return [NSFont fontWithDescriptor:[font.fontDescriptor
                    fontDescriptorWithDesign:NSFontDescriptorSystemDesignRounded] size:size] ?: font;
     case ThemeTerminal:
-        return [NSFont monospacedSystemFontOfSize:size weight:NSFontWeightSemibold];
+        return [NSFont monospacedSystemFontOfSize:size weight:NSFontWeightSemibold] ?: font;
     default:
         return font;
     }

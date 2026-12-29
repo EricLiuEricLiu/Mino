@@ -6,8 +6,11 @@ static inline NSString *processPercent(double percent) {
 }
 
 static inline NSFont *menuFont(CGFloat size) {
-    if (menuTheme() == ThemeTerminal)
-        return [NSFont monospacedSystemFontOfSize:size > 13 ? size : size * .94 weight:NSFontWeightMedium];
+    if (menuTheme() == ThemeTerminal) {
+        CGFloat points = size > 13 ? size : size * .94;
+        return [NSFont monospacedSystemFontOfSize:points weight:NSFontWeightMedium] ?:
+               [NSFont systemFontOfSize:points weight:NSFontWeightMedium];
+    }
     if (menuTheme() == ThemeOrbit)
         return menuDisplayFont(size);
     if (menuTheme() == ThemeFolio)

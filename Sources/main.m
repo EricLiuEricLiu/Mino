@@ -43,6 +43,8 @@ static NSURL *powerLogURL(void) {
     DetailsReader *_reader;
     Hardware *_thermometer;
     NSTimeInterval _lastTrend;
+    Details *_overview;
+    NSTimeInterval _overviewDate;
     dispatch_queue_t _worker;
     NSUInteger _session;
     BOOL _collecting;
@@ -202,8 +204,13 @@ static BOOL needsSectionSample(Section s) {
         double temperature = self->_thermometer.cpuTemperature;
         Details *volume = [Details new];
         [volume readVolumeCapacity];
+        volume.hardware = (HardwareSample){temperature, NAN, NAN, NAN, NAN, NAN, NAN};
+        volume.efficiencyGHz = volume.performanceGHz = volume.busVoltage = NAN;
+        volume.ssdTemperature = volume.ssdHealth = NAN;
         NSTimeInterval timestamp = NSDate.date.timeIntervalSince1970;
         dispatch_async(dispatch_get_main_queue(), ^{
+            self->_overview = volume;
+            self->_overviewDate = timestamp;
             [self recordTrends:volume temperature:temperature at:timestamp];
         });
     });
@@ -235,8 +242,9 @@ static BOOL needsSectionSample(Section s) {
     if (_panel.visible)
         return;
     _session++;
-    if (NSDate.date.timeIntervalSinceReferenceDate - _detailsDate > 10)
-        _details = nil;
+    // Seed storage and thermals from the last closed-menu sample while the full scan runs.
+    if (fabs(NSDate.date.timeIntervalSinceReferenceDate - _detailsDate) > 10)
+        _details = fabs(NSDate.date.timeIntervalSince1970 - _overviewDate) < 20 ? _overview : nil;
     _activeSection = NoSection;
     _networkPrimed = _healthPrimed = NO;
     _dashboard = [Dashboard new];

@@ -640,7 +640,8 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
             CGFloat yy = c.volume ? cy - 36 + i * 19.5 : cy - 56 + i * 39;
             circle(x - 25, yy + 7, 3.6, colors[i]);
             label(names[i], NSMakeRect(x - 17, yy - 1, 75, 16), 12, menuInk(), NSTextAlignmentLeft);
-            label(cap ? bytes(sizes[i]) : @"—", NSMakeRect(x - 50, yy + 14, 100, 17), 12, menuInk(),
+            BOOL known = cap && (i != 1 || _details.hasPurgeableEstimate);
+            label(known ? bytes(sizes[i]) : @"—", NSMakeRect(x - 50, yy + 14, 100, 17), 12, menuInk(),
                   NSTextAlignmentCenter);
         }
         NSImage *finder = [_icons objectForKey:@"Finder"];

@@ -25,15 +25,69 @@
 @implementation MountedDisk
 @end
 @implementation Details
-- (void)readVolumeCapacity {
+// CacheDelete can wait indefinitely for a system service. Only one estimate may
+// be in flight, and neither the sampler nor the cache lock waits for its reply.
++ (NSNumber *)readPurgeableEstimate {
     NSDictionary *volume = [[NSURL fileURLWithPath:@"/"] resourceValuesForKeys:@[
-        NSURLVolumeNameKey, NSURLVolumeTotalCapacityKey, NSURLVolumeAvailableCapacityKey,
-        NSURLVolumeAvailableCapacityForImportantUsageKey
+        NSURLVolumeAvailableCapacityKey, NSURLVolumeAvailableCapacityForImportantUsageKey
     ] error:nil];
-    self.rawFree = [volume[NSURLVolumeAvailableCapacityKey] unsignedLongLongValue];
-    self.diskName = volume[NSURLVolumeNameKey] ?: @"Macintosh HD";
-    self.capacity = [volume[NSURLVolumeTotalCapacityKey] unsignedLongLongValue];
-    self.available = MAX(self.rawFree, [volume[NSURLVolumeAvailableCapacityForImportantUsageKey] unsignedLongLongValue]);
+    NSNumber *raw = volume[NSURLVolumeAvailableCapacityKey];
+    NSNumber *available = volume[NSURLVolumeAvailableCapacityForImportantUsageKey];
+    if (![raw isKindOfClass:NSNumber.class] || ![available isKindOfClass:NSNumber.class])
+        return nil;
+    return @(MAX(0LL, available.longLongValue - raw.longLongValue));
+}
+
++ (NSNumber *)cachedPurgeableEstimate {
+    static NSNumber *estimate;
+    static NSTimeInterval started, measured;
+    static BOOL pending;
+    @synchronized (Details.class) {
+        NSTimeInterval now = NSDate.date.timeIntervalSinceReferenceDate;
+        if (!pending && fabs(now - started) >= 30) {
+            pending = YES;
+            started = now;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                NSNumber *value = [self readPurgeableEstimate];
+                @synchronized (Details.class) {
+                    if (value) {
+                        estimate = value;
+                        measured = now;
+                    }
+                    pending = NO;
+                }
+            });
+        }
+        return fabs(now - measured) < 60 ? estimate : nil;
+    }
+}
+
+- (void)readVolumeCapacity {
+    struct statfs fs;
+    if (statfs("/", &fs) != 0)
+        return;
+    self.capacity = fs.f_blocks * (uint64_t)fs.f_bsize;
+    self.rawFree = MIN(fs.f_bavail, fs.f_blocks) * (uint64_t)fs.f_bsize;
+    NSNumber *estimate = [self.class cachedPurgeableEstimate];
+    self.hasPurgeableEstimate = estimate != nil;
+    self.available = self.rawFree + MIN(self.capacity - self.rawFree, estimate.unsignedLongLongValue);
+
+    struct attrlist attrs = {.bitmapcount = ATTR_BIT_MAP_COUNT, .volattr = ATTR_VOL_INFO | ATTR_VOL_NAME};
+    struct {
+        uint32_t size;
+        attrreference_t name;
+        char buffer[MAXPATHLEN];
+    } volume = {0};
+    if (getattrlist("/", &attrs, &volume, sizeof(volume), 0) == 0)
+        self.diskName = [NSString stringWithUTF8String:(char *)&volume.name + volume.name.attr_dataoffset];
+
+    attrs.volattr = ATTR_VOL_INFO | ATTR_VOL_SPACEUSED;
+    struct __attribute__((packed)) {
+        uint32_t size;
+        off_t bytes;
+    } used = {0};
+    if (getattrlist("/System/Volumes/Data", &attrs, &used, sizeof(used), 0) == 0 && used.bytes > 0)
+        self.dataUsed = used.bytes;
 }
 - (uint64_t)purgeableBytes {
     return self.available - MIN(self.rawFree, self.available);
@@ -471,14 +525,6 @@ static void diskHealth(Details *d) {
     d.gpuBudget = _gpuBudget;
     [self readProcesses:d section:section];
     [d readVolumeCapacity];
-    struct attrlist attrs = {.bitmapcount = ATTR_BIT_MAP_COUNT,
-                             .volattr = ATTR_VOL_INFO | ATTR_VOL_SPACEUSED};
-    struct __attribute__((packed)) {
-        uint32_t size;
-        off_t bytes;
-    } used = {0};
-    if (getattrlist("/System/Volumes/Data", &attrs, &used, sizeof(used), 0) == 0 && used.bytes > 0)
-        d.dataUsed = used.bytes;
     double averages[3];
     d.load = getloadavg(averages, 3) == 3
                  ? [NSString stringWithFormat:@"%.2f %.2f %.2f", averages[0], averages[1], averages[2]]
