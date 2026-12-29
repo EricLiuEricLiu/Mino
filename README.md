@@ -23,7 +23,7 @@ Right-click or Control-click the readout to preview all five layouts with curren
 - **Compact** keeps the labels and shortens transfer units to K, M, or G for KB/s, MB/s, or GB/s.
 - **Pairs** stacks CPU over GPU and memory over battery time and charge.
 - **Meters** replaces CPU, GPU, and memory labels with bars in that order. The three numbers underneath are percentages.
-- **Labeled Meters** puts CPU, GPU, and MEM above three horizontal meters. Open Tide for exact percentages.
+- **Labeled Meters** puts CPU, GPU, and MEM above three horizontal meters. Open the dashboard for exact percentages.
 
 Battery alerts appear for five seconds at the center of the display containing the pointer, including over full-screen apps. The alert lets clicks pass through and leaves keyboard focus and the live menu bar readout alone. A short animation plays on entry unless Reduce Motion is on.
 
@@ -37,9 +37,20 @@ Battery alerts appear for five seconds at the center of the display containing t
 
 Mino waits for a change after launch. If one update crosses multiple thresholds, only the most urgent alert appears.
 
-## Tide
+## Themes
 
-Click the readout to open the seven-row overview. Hover over a row to see the large chart and details in a single top-aligned panel. Move sideways into it to explore. Click a row to hold it while moving across the list, and click it again to resume hovering.
+Click the gear at the bottom right of the dashboard, or right-click the menu bar readout and open **Settings**. Choose one preset. The dashboard and detail panels update together. Mino remembers the theme separately from the menu bar layout. Battery alerts keep their own colors.
+
+| Theme | Appearance |
+| --- | --- |
+| Tide | The default blue glass panel with colored icons and smooth sparklines |
+| Orbit | Three circular gauges above a grid of violet tiles with large readings |
+| Folio | Warm ivory paper, numbered rows, serif headings, and fine line charts |
+| Terminal | A compact dark display with monospaced type, segmented meters, and stepped charts |
+
+## Dashboard
+
+Click the readout to open the overview. Hover over a row or tile to see the large chart and details in a single top-aligned panel. Move sideways into it to explore. Click any metric to hold it while moving across other metrics, and click it again to resume hovering.
 
 Choose 5m, 1h, or 24h at the top of the detail panel. Each row remembers its interval until the menu closes. Hover over the large chart to open a larger history view with five intervals from one hour to 30 days.
 
@@ -53,9 +64,9 @@ Choose 5m, 1h, or 24h at the top of the detail panel. Each row remembers its int
 | Storage | Hover over a volume for its capacity ring or the activity graph for read and write history. Click a capacity ring to open that volume in Finder. |
 | Thermals | Inspect temperatures, power, current, voltage, and frequency. Hover over a temperature or power reading for its history. |
 
-The large charts use green for increasing charge, more available space, and cooling. Coral shows draining, space used, and warming. Gray marks steady values. The colored segments show the direction of a change, independent of any alert threshold.
+The large charts use green for increasing charge, more available space, and cooling. Red or orange shows draining, space used, and warming. Muted colors mark steady values. The colored segments show the direction of a change, independent of any alert threshold.
 
-Both columns use a dark blue gradient over clear Liquid Glass on macOS 26 and later, or over system menu material on earlier versions.
+In Tide, both columns use a dark blue gradient over clear Liquid Glass on macOS 26 and later, or over system menu material on earlier versions.
 
 The active row brightens while its panel is open. Adjacent columns have an eight-point gap. Longer lists scroll. Nested panels align with their target and shift up to fit the screen. Press Escape to close the menu.
 
@@ -77,7 +88,7 @@ The battery overview uses the maximum capacity percentage reported by macOS. Its
 
 Flyouts open immediately using the most recent sample. Hardware scans run separately. The first sample establishes a baseline for rates. An independent follow-up sample runs after 300 ms even if the pointer moves across rows. A tilde on a temperature means the sensor is currently silent and the last valid reading is at most 30 seconds old. These fallback values never enter history. The first menu snapshot can reuse readings from the previous ten seconds. The menu pings `1.1.1.1` up to once every 30 seconds while open. The network panel reads interface configuration, Wi-Fi statistics from CoreWLAN, VPN connection time, and per-process rates from nettop. It requests the public IP and country for each available IP family from Cloudflare over HTTPS. The battery health and Bluetooth helpers run on demand.
 
-The short detail charts retain 89 samples. Tide's five-minute interval uses 100 three-second buckets in memory. The longer charts average observations into fixed-size buckets for five time windows from one hour to 30 days. Menu bar metrics, disk activity, and swap accumulate while the display is awake. With the menu closed, the same timer schedules available storage and CPU temperature readings on a background queue about every 15 seconds. Mino reads the full sensor list when you open the menu and refreshes it while viewing Thermals or Battery. Mino saves the five longer ranges locally every 15 minutes and on normal quit. It keeps the original `~/Library/Application Support/Stats Menu` folder so existing charts carry over.
+The short detail charts retain 89 samples. The five-minute interval uses 100 three-second buckets in memory. The longer charts average observations into fixed-size buckets for five time windows from one hour to 30 days. Menu bar metrics, disk activity, and swap accumulate while the display is awake. With the menu closed, the same timer schedules available storage and CPU temperature readings on a background queue about every 15 seconds. Mino reads the full sensor list when you open the menu and refreshes it while viewing Thermals or Battery. Mino saves the five longer ranges locally every 15 minutes and on normal quit. It keeps the original `~/Library/Application Support/Stats Menu` folder so existing charts carry over.
 
 Battery history also uses power notifications while the display sleeps. On launch and after a pause of at least 30 seconds, Mino checks the Mac’s local power log in the background for missing charge levels, power sources and charging states from the past day. It preserves existing samples. The log is optional and its format can change with macOS.
 

@@ -3,6 +3,7 @@
 #import <ServiceManagement/ServiceManagement.h>
 #import "Dashboard.h"
 #import "MenuSurface.h"
+#import "MenuTheme.h"
 #import "BatteryAlert.h"
 
 @interface AppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
@@ -52,6 +53,7 @@ static NSURL *powerLogURL(void) {
     (void)note;
     _sampler = [Sampler new];
     _lastVisiblePower.percent = -1;
+    setMenuTheme(menuThemeNamed([NSUserDefaults.standardUserDefaults stringForKey:@"MenuTheme"]));
     NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:@"ReadoutLayout"];
     NSUInteger layout = saved ? [Readout.layoutNames indexOfObject:saved] : NSNotFound;
     _layout = layout == NSNotFound ? ReadoutClassic : (ReadoutLayout)layout;
@@ -311,6 +313,19 @@ static BOOL needsSectionSample(Section s) {
     _panel = nil;
 }
 
+- (void)selectTheme:(NSMenuItem *)item {
+    if (item.tag < 0 || item.tag >= (NSInteger)menuThemeNames().count)
+        return;
+    setMenuTheme(item.tag);
+    [NSUserDefaults.standardUserDefaults setObject:menuThemeNames()[item.tag] forKey:@"MenuTheme"];
+    if (_panel.visible) {
+        [_dashboard reloadTheme];
+        [self updateDashboard];
+    } else {
+        [self openDashboard];
+    }
+}
+
 - (void)selectReadout:(NSMenuItem *)item {
     if (item.tag < 0 || item.tag >= (NSInteger)Readout.layoutNames.count)
         return;
@@ -330,7 +345,7 @@ static BOOL needsSectionSample(Section s) {
         item.target = self;
         item.tag = i;
         item.state = _layout == (ReadoutLayout)i ? NSControlStateValueOn : NSControlStateValueOff;
-        item.image = [readout imageForLayout:i];
+        setMenuPreview(item, [readout imageForLayout:i]);
     }
     return menu;
 }

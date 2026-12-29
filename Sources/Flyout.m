@@ -376,7 +376,7 @@ typedef NS_ENUM(NSInteger, Kind) {
     [self setFrameSize:NSMakeSize(w, y + 8)];
 }
 static void progressBar(NSRect frame, double fraction, NSColor *color) {
-    [[NSColor.labelColor colorWithAlphaComponent:.13] setFill];
+    [[menuInk() colorWithAlphaComponent:.13] setFill];
     [[NSBezierPath bezierPathWithRoundedRect:frame xRadius:2 yRadius:2] fill];
     if (fraction > 0) {
         frame.size.width *= MIN(1, fraction);
@@ -486,7 +486,7 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
             NSColor *color = i ? primarySeries() : secondarySeries();
             if (shortDisk) {
                 double rate = n ? (i ? points[n - 1].second : points[n - 1].first) : NAN;
-                label(transferRate(rate), NSMakeRect(x, y + 5, column, 24), 18, NSColor.labelColor,
+                label(transferRate(rate), NSMakeRect(x, y + 5, column, 24), 18, menuInk(),
                       NSTextAlignmentCenter);
                 circle(x + column / 2 - 21, y + 33, 4, color);
                 label(name, NSMakeRect(x + column / 2 - 13, y + 25, 72, 18), 12, menuSecondaryLabel(),
@@ -495,10 +495,10 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
             CGFloat yy = y + c.height - 20;
             if (!shortDisk)
                 circle(x + 4, yy + 7, 4, color);
-            label(name, NSMakeRect(x + (shortDisk ? 0 : 12), yy, 75, 16), 11, NSColor.labelColor,
+            label(name, NSMakeRect(x + (shortDisk ? 0 : 12), yy, 75, 16), 11, menuInk(),
                   NSTextAlignmentLeft);
             label(transferRate(i ? secondPeak : peak), NSMakeRect(x + column - 83 - (i ? 0 : 10), yy, 83, 16),
-                  11, NSColor.labelColor, NSTextAlignmentRight);
+                  11, menuInk(), NSTextAlignmentRight);
         }
     }
 }
@@ -511,7 +511,7 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
                 self.owner.drawOverview(rect);
         } else {
             if (y > NSMinY(frame)) {
-                [[NSColor colorWithWhite:1 alpha:.12] setFill];
+                [menuRule() setFill];
                 NSRectFillUsingOperation(NSMakeRect(NSMinX(frame) + 16, y - 4, NSWidth(frame) - 32, .5),
                                          NSCompositingOperationSourceOver);
             }
@@ -533,7 +533,7 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
         NSString *title = [c.title isEqual:@"Memory Pressure"] ? @"Pressure" : c.title;
         label(title, NSMakeRect(16, y + 5, w - 36, 17), 12, accent,
               NSTextAlignmentLeft);
-        label(c.value, NSMakeRect(w / 2, y + 5, w / 2 - 16, 17), 12, NSColor.labelColor,
+        label(c.value, NSMakeRect(w / 2, y + 5, w / 2 - 16, 17), 12, menuInk(),
               NSTextAlignmentRight);
     }
     if (c.kind == ScreenUsage) {
@@ -544,9 +544,9 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
             self.owner.drawPrimary(c.section, rect);
         if (c.section == Network && c.rows.count) {
             NSArray *peaks = c.rows[0];
-            label(peaks[0], NSMakeRect(16, y + c.height - 20, w / 2 - 17, 16), 11, NSColor.labelColor,
+            label(peaks[0], NSMakeRect(16, y + c.height - 20, w / 2 - 17, 16), 11, menuInk(),
                   NSTextAlignmentLeft);
-            label(peaks[1], NSMakeRect(w / 2, y + c.height - 20, w / 2 - 16, 16), 11, NSColor.labelColor,
+            label(peaks[1], NSMakeRect(w / 2, y + c.height - 20, w / 2 - 16, 16), 11, menuInk(),
                   NSTextAlignmentRight);
         }
     } else if (c.kind == UptimeCard) {
@@ -554,15 +554,15 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
         for (NSArray *r in c.rows) {
             label(r[0], NSMakeRect(16, yy, w - 32, 16), 12, tideColor(CPU),
                   NSTextAlignmentLeft);
-            label(r[1], NSMakeRect(16, yy + 16, w - 32, 18), 12, NSColor.labelColor, NSTextAlignmentLeft);
+            label(r[1], NSMakeRect(16, yy + 16, w - 32, 18), 12, menuInk(), NSTextAlignmentLeft);
             yy += 39;
         }
     } else if (c.kind == List) {
         BOOL split = c.section == Disk || c.section == Network;
         if (split) {
-            label(c.section == Disk ? @"R" : @"↑", NSMakeRect(w - 166, y + 5, 72, 17), 12, NSColor.labelColor,
+            label(c.section == Disk ? @"R" : @"↑", NSMakeRect(w - 166, y + 5, 72, 17), 12, menuInk(),
                   NSTextAlignmentRight);
-            label(c.section == Disk ? @"W" : @"↓", NSMakeRect(w - 88, y + 5, 72, 17), 12, NSColor.labelColor,
+            label(c.section == Disk ? @"W" : @"↓", NSMakeRect(w - 88, y + 5, 72, 17), 12, menuInk(),
                   NSTextAlignmentRight);
         }
         if (isfinite(c.progress))
@@ -596,7 +596,7 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
             NSString *value = a[1];
             CGFloat right = w - 16;
             if (split && a.count > 4) {
-                label(a[4], NSMakeRect(right - 72, yy - 1, 72, 17), 12, NSColor.labelColor,
+                label(a[4], NSMakeRect(right - 72, yy - 1, 72, 17), 12, menuInk(),
                       NSTextAlignmentRight);
                 right -= 78;
             }
@@ -615,9 +615,9 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
                                   .width) +
                               2)
                     : 0;
-            label(a[0], NSMakeRect(x, yy - 1, right - x - 2 - vw, 17), 12, NSColor.labelColor,
+            label(a[0], NSMakeRect(x, yy - 1, right - x - 2 - vw, 17), 12, menuInk(),
                   NSTextAlignmentLeft);
-            label(value, NSMakeRect(right - vw, yy - 1, vw, 17), 12, NSColor.labelColor,
+            label(value, NSMakeRect(right - vw, yy - 1, vw, 17), 12, menuInk(),
                   NSTextAlignmentRight);
             yy += ([_page isEqual:@"Battery Details"] || [_page isEqual:@"Storage"]) ? 16 : 17;
         }
@@ -632,7 +632,7 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
             NSString *name = [entry[0] stringByReplacingOccurrencesOfString:@"CPU Efficiency Core" withString:@"Efficiency"];
             name = [name stringByReplacingOccurrencesOfString:@"CPU Performance Core" withString:@"Performance"];
             CGFloat x = 16 + (i / half) * (column + 24), yy = y + 23 + 18 * (i % half);
-            NSColor *ink = [entry[1] isEqual:@"N/A"] ? NSColor.secondaryLabelColor : NSColor.labelColor;
+            NSColor *ink = [entry[1] isEqual:@"N/A"] ? NSColor.secondaryLabelColor : menuInk();
             label(name, NSMakeRect(x, yy, column - 34, 18), 11.5, menuSecondaryLabel(), NSTextAlignmentLeft);
             label(entry[1], NSMakeRect(x + column - 35, yy, 35, 18), 12, ink, NSTextAlignmentRight);
         }
@@ -660,9 +660,9 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
             CGFloat yy = y + 70 + 17 * g;
             circle(20, yy + 7, 4, g ? primarySeries() : secondarySeries());
             label(g ? @"Performance Cores" : @"Efficiency Cores", NSMakeRect(29, yy - 1, 180, 17), 12,
-                  NSColor.labelColor, NSTextAlignmentLeft);
+                  menuInk(), NSTextAlignmentLeft);
             label(units(counts[g] ? 100 * averages[g] / counts[g] : NAN, @"%", 0),
-                  NSMakeRect(w - 75, yy - 1, 59, 17), 12, NSColor.labelColor, NSTextAlignmentRight);
+                  NSMakeRect(w - 75, yy - 1, 59, 17), 12, menuInk(), NSTextAlignmentRight);
         }
     } else if (c.kind == Storage) {
         // The Free label includes reclaimable space, matching the dashboard's available capacity.
@@ -688,8 +688,8 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
                 continue;
             CGFloat yy = c.volume ? cy - 36 + i * 19.5 : cy - 56 + i * 39;
             circle(x - 25, yy + 7, 3.6, colors[i]);
-            label(names[i], NSMakeRect(x - 17, yy - 1, 75, 16), 12, NSColor.labelColor, NSTextAlignmentLeft);
-            label(cap ? bytes(sizes[i]) : @"—", NSMakeRect(x - 50, yy + 14, 100, 17), 12, NSColor.labelColor,
+            label(names[i], NSMakeRect(x - 17, yy - 1, 75, 16), 12, menuInk(), NSTextAlignmentLeft);
+            label(cap ? bytes(sizes[i]) : @"—", NSMakeRect(x - 50, yy + 14, 100, 17), 12, menuInk(),
                   NSTextAlignmentCenter);
         }
         NSImage *finder = [_icons objectForKey:@"Finder"];

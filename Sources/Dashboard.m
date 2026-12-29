@@ -18,7 +18,7 @@ static NSString *storage(double bytes) {
     return [NSString stringWithFormat:@"%.0f MB", bytes / 1e6];
 }
 
-static void text(NSString *str, NSRect rect, CGFloat size, NSColor *color, NSTextAlignment align) {
+static void styledText(NSString *str, NSRect rect, NSFont *font, NSColor *color, NSTextAlignment align) {
     if (!str)
         return;
     NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
@@ -26,10 +26,13 @@ static void text(NSString *str, NSRect rect, CGFloat size, NSColor *color, NSTex
     style.lineBreakMode = NSLineBreakByTruncatingTail;
     [str drawInRect:rect
         withAttributes:@{
-            NSFontAttributeName : menuFont(size),
+            NSFontAttributeName : font,
             NSForegroundColorAttributeName : color,
             NSParagraphStyleAttributeName : style
         }];
+}
+static void text(NSString *str, NSRect rect, CGFloat size, NSColor *color, NSTextAlignment align) {
+    styledText(str, rect, menuFont(size), color, align);
 }
 static void dot(CGFloat x, CGFloat y, NSColor *color) {
     [color setFill];
@@ -41,13 +44,13 @@ static void lineRow(NSString *left, NSString *right, NSRect row) {
     NSRect title, value;
     NSDivideRect(row, &title, &value, leftWidth + 4, NSMinXEdge);
     text(left, title, 12, tideColor(CPU), NSTextAlignmentLeft);
-    text(right, value, 12, NSColor.labelColor, NSTextAlignmentRight);
+    text(right, value, 12, menuInk(), NSTextAlignmentRight);
 }
 static void bar(NSRect rect, double fraction) {
     NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect, 0.5, 0.5)
                                                             xRadius:2
                                                             yRadius:2];
-    [[NSColor.labelColor colorWithAlphaComponent:.14] setFill];
+    [[menuInk() colorWithAlphaComponent:.14] setFill];
     [outline fill];
     rect.size.width *= fmin(1, fmax(0, fraction));
     if (rect.size.width > 0) {
@@ -70,7 +73,7 @@ static void gauge(CGFloat x, CGFloat y, CGFloat diameter, NSString *value, NSStr
     CGFloat stroke = diameter >= 90 ? 6 : diameter == 72 ? 2 : diameter >= 50 ? 3.8 : 2;
     CGContextSetLineWidth(cg, stroke);
     CGFloat r = (diameter - stroke) / 2;
-    arc(cg, x, y, r, 0, 1, [NSColor.labelColor colorWithAlphaComponent:0.15]);
+    arc(cg, x, y, r, 0, 1, [menuInk() colorWithAlphaComponent:0.15]);
     double end = fmin(1, fmax(0, fraction));
     arc(cg, x, y, r, 0, end, primarySeries());
     double next = fmin(1, end + fmax(0, second));
@@ -83,7 +86,7 @@ static void gauge(CGFloat x, CGFloat y, CGFloat diameter, NSString *value, NSStr
             initWithString:value
                 attributes:@{
                     NSFontAttributeName : menuFont(valueSize),
-                    NSForegroundColorAttributeName : NSColor.labelColor
+                    NSForegroundColorAttributeName : menuInk()
                 }];
         [number addAttribute:NSFontAttributeName
                        value:menuFont(valueSize * .64)
@@ -91,7 +94,7 @@ static void gauge(CGFloat x, CGFloat y, CGFloat diameter, NSString *value, NSStr
         [number drawAtPoint:NSMakePoint(x - number.size.width / 2, top)];
     } else {
         text(value, NSMakeRect(x - diameter / 2, top, diameter, valueSize * 1.4), valueSize,
-             NSColor.labelColor, NSTextAlignmentCenter);
+             menuInk(), NSTextAlignmentCenter);
     }
     if (label)
         text(label, NSMakeRect(x - diameter / 2, top + valueSize + 1, diameter, 16), labelSize,
@@ -148,7 +151,21 @@ static NSString *pageForSection(Section section) {
 
 static const Section rows[] = { CPU, GPU, Memory, Network, Battery, Disk, Sensors };
 static const NSUInteger ranges[] = { HistoryRecent, HistoryHour, HistoryDay };
-static const CGFloat rowsTop = 16, rowHeight = 40, sheetInset = 8;
+static const CGFloat rowsTop = 16, sheetInset = 8;
+
+static NSRect metricFrame(NSUInteger i) {
+    CGFloat width = dashboardWidth - 32;
+    if (menuTheme() == ThemeOrbit) {
+        if (i < 3) {
+            CGFloat cell = (width - 16) / 3;
+            return NSMakeRect(16 + (cell + 8) * i, rowsTop, cell, 108);
+        }
+        CGFloat cell = (width - 8) / 2;
+        return NSMakeRect(16 + (cell + 8) * ((i - 3) % 2), rowsTop + 116 + ((i - 3) / 2) * 108, cell, 100);
+    }
+    CGFloat height = menuTheme() == ThemeFolio ? 48 : menuTheme() == ThemeTerminal ? 31 : 40;
+    return NSMakeRect(16, rowsTop + i * height, width, height);
+}
 
 static NSString *rowName(Section section) {
     switch (section) {
@@ -175,7 +192,7 @@ static NSImage *minoMark(void) {
         [path lineToPoint:NSMakePoint(18, 12)];
         path.lineCapStyle = NSLineCapStyleRound;
         path.lineWidth = 2.2;
-        [[NSColor colorWithWhite:1 alpha:.72] setStroke];
+        [[menuInk() colorWithAlphaComponent:.72] setStroke];
         [path stroke];
         return YES;
     }];
@@ -185,7 +202,7 @@ static NSImage *minoMark(void) {
     NSRect _rects[Launchers];
     NSInteger _period[Launchers];
     NSArray<NSImage *> *_symbols;
-    NSButton *_logo;
+    NSButton *_logo, *_settings;
     NSSegmentedControl *_range;
     Flyout *_flyout;
     Section _reported, _selected, _hovered;
@@ -202,14 +219,14 @@ static NSImage *minoMark(void) {
         for (NSUInteger i = 0; i < names.count; i++) {
             Section s = rows[i];
             _period[s] = s == Battery ? 2 : (s == Disk || s == Sensors ? 0 : 1);
-            _rects[s] = NSMakeRect(16, rowsTop + i * rowHeight, dashboardWidth - 32, rowHeight);
+            _rects[s] = metricFrame(i);
             NSImage *image = [NSImage imageWithSystemSymbolName:names[i] accessibilityDescription:nil];
             NSImageSymbolConfiguration *config =
                 [NSImageSymbolConfiguration configurationWithPaletteColors:@[tideColor(s)]];
             [symbols addObject:[image imageWithSymbolConfiguration:config] ?: NSImage.new];
         }
         _symbols = symbols;
-        [self setFrameSize:NSMakeSize(dashboardWidth, rowsTop + names.count * rowHeight + 49)];
+        [self setFrameSize:NSMakeSize(dashboardWidth, NSMaxY(_rects[Sensors]) + 49)];
         _range = [NSSegmentedControl segmentedControlWithLabels:@[ @"5m", @"1h", @"24h" ]
                                                   trackingMode:NSSegmentSwitchTrackingSelectOne
                                                         target:self action:@selector(selectPeriod:)];
@@ -220,8 +237,19 @@ static NSImage *minoMark(void) {
         _logo.bordered = NO;
         _logo.toolTip = [menuAppName() stringByAppendingString:@" menu"];
         _logo.accessibilityLabel = menuAppName();
-        _logo.frame = NSMakeRect(NSMidX(self.sheet.bounds) - 19, NSHeight(self.sheet.bounds) - 34, 38, 29);
+        // Glass updates its content bounds on the next layout pass. The metric frames
+        // already describe the final height, including on the first open.
+        CGFloat footerY = NSHeight(self.bounds) - 2 * sheetInset - 34;
+        _logo.frame = NSMakeRect(NSMidX(self.sheet.bounds) - 19, footerY, 38, 29);
         [self.sheet addSubview:_logo];
+        NSImage *gear = [NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:@"Settings"];
+        _settings = [NSButton buttonWithImage:gear target:self action:@selector(showSettings:)];
+        _settings.bordered = NO;
+        _settings.contentTintColor = [menuInk() colorWithAlphaComponent:.78];
+        _settings.toolTip = @"Settings";
+        _settings.accessibilityLabel = @"Settings";
+        _settings.frame = NSMakeRect(NSWidth(self.sheet.bounds) - 45, footerY, 32, 29);
+        [self.sheet addSubview:_settings];
     }
     return self;
 }
@@ -306,9 +334,16 @@ static NSImage *minoMark(void) {
         [accessibility addObject:element];
     }
     [accessibility addObject:_logo];
+    [accessibility addObject:_settings];
     self.accessibilityChildren = accessibility;
     if (_flyout.panel.visible)
         [self showSection:_hovered];
+}
+- (void)showSettings:(NSButton *)button {
+    [self hideSection];
+    NSMenu *menu = themeSettingsMenu(NSApp.delegate);
+    NSPoint location = NSMakePoint(NSWidth(button.bounds) - menu.size.width, NSHeight(button.bounds));
+    [menu popUpMenuPositioningItem:nil atLocation:location inView:button];
 }
 - (void)launch:(NSButton *)button {
     NSMenu *menu = menuAppCommands();
@@ -366,6 +401,9 @@ static NSImage *minoMark(void) {
     [_flyout dismiss];
     [self report:NoSection];
 }
+- (void)copyPeriodsFrom:(DashboardCanvas *)canvas {
+    memcpy(_period, canvas->_period, sizeof(_period));
+}
 - (void)viewWillMoveToWindow:(NSWindow *)window {
     if (!window)
         [self hideSection];
@@ -381,6 +419,7 @@ static NSImage *minoMark(void) {
 }
 - (void)mouseExited:(NSEvent *)event {
     (void)event;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(settledTile) object:nil];
     [self scheduleExit];
 }
 - (void)mouseEntered:(NSEvent *)event {
@@ -392,6 +431,12 @@ static NSImage *minoMark(void) {
             return rows[i];
     return NoSection;
 }
+- (void)settledTile {
+    NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+    Section s = [self rowAtPoint:point];
+    if (!_pinned && s != NoSection && s != _hovered)
+        [self showSection:s];
+}
 - (void)mouseMoved:(NSEvent *)event {
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
     Section section = [self rowAtPoint:point];
@@ -400,6 +445,15 @@ static NSImage *minoMark(void) {
         if (point.y < rowsTop || point.y >= NSMaxY(_rects[Sensors]))
             [self hideSection];
     } else if (!_pinned && section != _hovered) {
+        // In the tile layout the path to the details panel can cross other metrics.
+        // Keep the current one while moving toward it, then switch if the pointer stops.
+        if (menuTheme() == ThemeOrbit && _hovered != NoSection && _flyout.panel.visible &&
+            NSMinY(_rects[_hovered]) == NSMinY(_rects[section]) &&
+            event.deltaX * (NSMidX(_flyout.panel.frame) - NSMidX(self.window.frame)) > 0) {
+            [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(settledTile) object:nil];
+            [self performSelector:@selector(settledTile) withObject:nil afterDelay:.12];
+            return;
+        }
         [self showSection:section];
     }
 }
@@ -452,7 +506,7 @@ static NSImage *minoMark(void) {
     CGFloat left = NSMinX(content), right = NSMaxX(content), w = NSWidth(content), y = NSMinY(content);
     Details *d = _details;
     HardwareSample h = d ? d.hardware : (HardwareSample){NAN, NAN, NAN, NAN, NAN, NAN, NAN};
-    NSColor *label = NSColor.labelColor;
+    NSColor *label = menuInk();
     switch (s) {
     case NoSection:
         break;
@@ -572,9 +626,12 @@ static NSImage *minoMark(void) {
 }
 - (void)drawHeader:(NSRect)frame time:(NSTimeInterval)time {
     CGFloat x = NSMinX(frame) + 19, y = NSMinY(frame), right = NSMaxX(frame) - 19;
-    NSColor *dim = [NSColor colorWithWhite:1 alpha:.68];
-    text([self metricTitle:_selected], NSMakeRect(x, y + 16, 165, 22), 14,
-         tideColor(_selected), NSTextAlignmentLeft);
+    NSColor *dim = [menuInk() colorWithAlphaComponent:.68];
+    NSString *title = [self metricTitle:_selected];
+    if (menuTheme() == ThemeTerminal)
+        title = title.uppercaseString;
+    styledText(title, NSMakeRect(x, y + 16, 174, 22), menuDisplayFont(menuTheme() == ThemeFolio ? 15 : 14),
+               tideColor(_selected), NSTextAlignmentLeft);
     NSString *value = [self valueFor:_selected];
     NSUInteger end = [value rangeOfCharacterFromSet:
         [[NSCharacterSet characterSetWithCharactersInString:@"0123456789.,"] invertedSet]].location;
@@ -584,14 +641,14 @@ static NSImage *minoMark(void) {
     NSString *unit = [[value substringFromIndex:end] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     CGFloat size = 42;
     while (size > 26) {
-        CGFloat width = [number sizeWithAttributes:@{NSFontAttributeName:menuFont(size)}].width +
+        CGFloat width = [number sizeWithAttributes:@{NSFontAttributeName:menuDisplayFont(size)}].width +
                         [unit sizeWithAttributes:@{NSFontAttributeName:menuFont(size * .53)}].width;
         if (width <= 162)
             break;
         size--;
     }
-    NSFont *font = [NSFont systemFontOfSize:size weight:NSFontWeightSemibold];
-    NSDictionary *style = @{ NSFontAttributeName:font, NSForegroundColorAttributeName:NSColor.whiteColor };
+    NSFont *font = menuDisplayFont(size);
+    NSDictionary *style = @{ NSFontAttributeName:font, NSForegroundColorAttributeName:menuInk() };
     [number drawAtPoint:NSMakePoint(x - 1, y + 77 - font.ascender) withAttributes:style];
     NSFont *suffix = menuFont(size * .53);
     [unit drawAtPoint:NSMakePoint(x + [number sizeWithAttributes:style].width + 2, y + 77 - suffix.ascender)
@@ -603,14 +660,20 @@ static NSImage *minoMark(void) {
         w = MIN(w + 2, 144);
         CGFloat top = y + (facts.count == 2 ? 54 : 44) + i * 9.5;
         text(facts[i], NSMakeRect(right - 156, top, 150 - w, 17), 12, dim, NSTextAlignmentRight);
-        text(reading, NSMakeRect(right - w, top, w, 17), 12, NSColor.whiteColor, NSTextAlignmentRight);
+        text(reading, NSMakeRect(right - w, top, w, 17), 12, menuInk(), NSTextAlignmentRight);
     }
     NSInteger segment = _period[_selected];
     NSRect chart = NSMakeRect(x - 2, y + 91, right - x + 4, 77);
-    [[NSColor colorWithWhite:1 alpha:.10] setFill];
-    for (NSUInteger i = 0; _selected != Battery && i <= 3; i++)
-        NSRectFillUsingOperation(NSMakeRect(x, round(NSMinY(chart) + i * NSHeight(chart) / 3),
-                                            right - x, .5), NSCompositingOperationSourceOver);
+    if (_selected != Battery) {
+        [menuRule() setFill];
+        for (NSUInteger i = 0; i <= 3; i++)
+            NSRectFillUsingOperation(NSMakeRect(x, round(NSMinY(chart) + i * NSHeight(chart) / 3),
+                                                right - x, .5), NSCompositingOperationSourceOver);
+        if (menuTheme() == ThemeTerminal)
+            for (CGFloat xx = x; xx <= right; xx += 26)
+                NSRectFillUsingOperation(NSMakeRect(xx, NSMinY(chart), .5, NSHeight(chart)),
+                                         NSCompositingOperationSourceOver);
+    }
     drawTideGraph(_archive, _selected, ranges[segment], time, chart, NO);
     if (_selected == Battery)
         y += 13; // Leave room for the charging strip and bolt.
@@ -629,11 +692,137 @@ static NSImage *minoMark(void) {
         }
     }
 }
+- (double)fractionFor:(Section)s {
+    switch (s) {
+    case CPU: return _sample.cpu / 100.;
+    case GPU: return _sample.gpu / 100.;
+    case Memory: return _sample.memory / 100.;
+    case Battery: return _battery.percent / 100.;
+    case Disk: return _details.capacity ? (double)_details.usedBytes / _details.capacity : -1;
+    default: return -1;
+    }
+}
+
+- (void)drawHistory:(Section)s rect:(NSRect)rect time:(NSTimeInterval)time {
+    if (s == Disk && _details.capacity) {
+        NSColor *tone = tideColor(s);
+        NSRect track = NSMakeRect(NSMinX(rect) + 2, NSMidY(rect) - 3, NSWidth(rect) - 4, 6);
+        CGFloat radius = menuTheme() == ThemeFolio ? 0 : 3;
+        [[tone colorWithAlphaComponent:.2] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:track xRadius:radius yRadius:radius] fill];
+        track.size.width *= MIN(1, [self fractionFor:s]);
+        [tone setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:track xRadius:radius yRadius:radius] fill];
+    } else {
+        NSUInteger range = s == Battery ? HistoryDay : s == Sensors ? HistoryRecent : HistoryHour;
+        drawTideGraph(_archive, s, range, time, rect, YES);
+    }
+}
+
+- (void)drawOrbit:(NSUInteger)i rect:(NSRect)r time:(NSTimeInterval)time {
+    Section s = rows[i];
+    NSColor *tone = tideColor(s);
+    BOOL active = _hovered == s;
+    NSBezierPath *tile = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, .5, .5)
+                                                        xRadius:18 yRadius:18];
+    [(active ? [tone colorWithAlphaComponent:_pinned ? .29 : .19]
+             : [NSColor colorWithWhite:1 alpha:.065]) setFill];
+    [tile fill];
+    if (active) {
+        [[tone colorWithAlphaComponent:.78] setStroke];
+        [tile stroke];
+    }
+    CGFloat x = NSMinX(r), y = NSMinY(r), mid = NSMidX(r);
+    if (i < 3) {
+        CGContextRef cg = NSGraphicsContext.currentContext.CGContext;
+        CGContextSaveGState(cg);
+        CGContextSetLineWidth(cg, 6);
+        CGContextSetLineCap(cg, kCGLineCapRound);
+        arc(cg, mid, y + 45, 32, 0, 1, [tone colorWithAlphaComponent:.2]);
+        arc(cg, mid, y + 45, 32, 0, MIN(1, [self fractionFor:s]), tone);
+        CGContextRestoreGState(cg);
+        text([self valueFor:s], NSMakeRect(x, y + 33, NSWidth(r), 27), 19, menuInk(), NSTextAlignmentCenter);
+        text(rowName(s), NSMakeRect(x, y + 85, NSWidth(r), 18), 12, tone, NSTextAlignmentCenter);
+    } else {
+        drawMenuIcon(_symbols[i], NSMakeRect(x + 13, y + 12, 16, 15));
+        text(rowName(s), NSMakeRect(x + 34, y + 11, 110, 18), 12, tone, NSTextAlignmentLeft);
+        NSString *value = [self valueFor:s];
+        CGFloat size = 23;
+        while (size > 15 && [value sizeWithAttributes:@{NSFontAttributeName:menuFont(size)}].width > NSWidth(r) - 26)
+            size--;
+        text(value, NSMakeRect(x + 13, y + 33, NSWidth(r) - 26, 30), size, menuInk(), NSTextAlignmentLeft);
+        [self drawHistory:s rect:NSMakeRect(x + 12, y + 66, NSWidth(r) - 24, 23) time:time];
+    }
+}
+
+- (void)drawFolio:(NSUInteger)i rect:(NSRect)r time:(NSTimeInterval)time {
+    Section s = rows[i];
+    CGFloat x = NSMinX(r) + 8, y = NSMidY(r), right = NSMaxX(r) - 8;
+    NSColor *ink = menuInk(), *accent = menuRGB(0xa93a22);
+    if (s == _hovered) {
+        [[accent colorWithAlphaComponent:_pinned ? .17 : .09] setFill];
+        NSRectFillUsingOperation(r, NSCompositingOperationSourceOver);
+        [accent setFill];
+        NSRectFill(NSMakeRect(NSMinX(r), NSMinY(r), 2, NSHeight(r)));
+    }
+    [i ? menuRule() : ink setFill];
+    NSRectFillUsingOperation(NSMakeRect(x, NSMinY(r), right - x, i ? .5 : 1.5), NSCompositingOperationSourceOver);
+    NSString *index = [NSString stringWithFormat:@"%02lu", i + 1];
+    styledText(index, NSMakeRect(x, y - 6, 20, 15), [NSFont monospacedDigitSystemFontOfSize:10
+               weight:NSFontWeightMedium], accent, NSTextAlignmentLeft);
+    styledText(rowName(s), NSMakeRect(x + 25, y - 11, 94, 24),
+               [NSFont fontWithName:@"Georgia" size:17] ?: menuFont(17), ink, NSTextAlignmentLeft);
+    [self drawHistory:s rect:NSMakeRect(x + 120, y - 12, 87, 24) time:time];
+    NSString *value = [self valueFor:s];
+    CGFloat size = 17;
+    while (size > 12 && [value sizeWithAttributes:@{NSFontAttributeName:menuDisplayFont(size)}].width > 104)
+        size--;
+    styledText(value, NSMakeRect(right - 106, y - size * .65, 106, 25), menuDisplayFont(size),
+               s == _hovered ? accent : ink, NSTextAlignmentRight);
+}
+
+- (void)drawTerminal:(Section)s rect:(NSRect)r time:(NSTimeInterval)time {
+    BOOL active = s == _hovered;
+    CGFloat x = NSMinX(r) + 7, y = NSMidY(r), right = NSMaxX(r) - 7;
+    NSColor *green = primarySeries(), *ink = active ? menuRGB(0x08130f) : menuInk();
+    if (active) {
+        [green setFill];
+        NSRectFill(NSInsetRect(r, 0, 1));
+    }
+    if (active)
+        text(_pinned ? @"*" : @">", NSMakeRect(x, y - 8, 14, 18), 13, ink, NSTextAlignmentLeft);
+    text(rowName(s).uppercaseString, NSMakeRect(x + 15, y - 8, 83, 18), 13, ink, NSTextAlignmentLeft);
+    NSRect meter = NSMakeRect(x + 96, y - 6, 120, 12);
+    double fraction = [self fractionFor:s];
+    if (fraction >= 0) {
+        NSColor *light = active ? ink : green;
+        for (int j = 0; j < 24; j++) {
+            [[light colorWithAlphaComponent:j < lround(fraction * 24) ? 1 : .17] setFill];
+            NSRectFillUsingOperation(NSMakeRect(NSMinX(meter) + 5 * j, NSMinY(meter), 3.5, 12),
+                                     NSCompositingOperationSourceOver);
+        }
+    } else {
+        if (active) {
+            [ink setFill];
+            NSRectFill(NSInsetRect(meter, -2, -4));
+        }
+        [self drawHistory:s rect:NSInsetRect(meter, 0, -3) time:time];
+    }
+    text([self valueFor:s], NSMakeRect(right - 96, y - 8, 96, 18), 13,
+         active ? ink : tideColor(s), NSTextAlignmentRight);
+}
+
 - (void)drawSheet:(NSRect)frame {
     NSTimeInterval time = NSDate.date.timeIntervalSince1970;
     for (NSUInteger i = 0; i < _symbols.count; i++) {
         Section s = rows[i];
         NSRect r = _rects[s];
+        switch (menuTheme()) {
+        case ThemeOrbit: [self drawOrbit:i rect:r time:time]; continue;
+        case ThemeFolio: [self drawFolio:i rect:r time:time]; continue;
+        case ThemeTerminal: [self drawTerminal:s rect:r time:time]; continue;
+        case ThemeTide: break;
+        }
         CGFloat x = NSMinX(r), y = NSMidY(r), right = NSMaxX(r);
         NSColor *tone = tideColor(s);
         if (s == _hovered) {
@@ -642,23 +831,12 @@ static NSImage *minoMark(void) {
         }
         drawMenuIcon(_symbols[i], NSMakeRect(x + 11, y - 8, 18, 16));
         text(rowName(s), NSMakeRect(x + 38, y - 9, 90, 19), 13,
-             s == _hovered ? tone : NSColor.whiteColor, NSTextAlignmentLeft);
-        NSRect spark = NSMakeRect(right - 188, y - 11, 82, 22);
-        if (s == Disk && _details.capacity) {
-            NSRect track = NSInsetRect(spark, 2, 8);
-            [[tone colorWithAlphaComponent:.2] setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:track xRadius:3 yRadius:3] fill];
-            track.size.width *= MIN(1, (double)_details.usedBytes / _details.capacity);
-            [tone setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:track xRadius:3 yRadius:3] fill];
-        } else {
-            NSUInteger range = s == Battery ? HistoryDay : s == Sensors ? HistoryRecent : HistoryHour;
-            drawTideGraph(_archive, s, range, time, spark, YES);
-        }
+             s == _hovered ? tone : menuInk(), NSTextAlignmentLeft);
+        [self drawHistory:s rect:NSMakeRect(right - 188, y - 11, 82, 22) time:time];
         text([self valueFor:s], NSMakeRect(right - 104, y - 9, 92, 19), 13,
-             s == _hovered ? tone : NSColor.whiteColor, NSTextAlignmentRight);
+             s == _hovered ? tone : menuInk(), NSTextAlignmentRight);
     }
-    [[NSColor colorWithWhite:1 alpha:.13] setFill];
+    [menuRule() setFill];
     NSRectFillUsingOperation(NSMakeRect(NSMinX(frame) + 18, NSMaxY(frame) - 37, NSWidth(frame) - 36, .5),
                              NSCompositingOperationSourceOver);
 }
@@ -672,6 +850,14 @@ static NSImage *minoMark(void) {
 }
 - (void)dismissFlyouts {
     [_canvas hideSection];
+}
+- (void)reloadTheme {
+    [_canvas hideSection];
+    DashboardCanvas *next = [[DashboardCanvas alloc] initWithFrame:_canvas.frame];
+    [next copyPeriodsFrom:_canvas];
+    _scroll.documentView = next;
+    _canvas = next;
+    [_canvas scrollPoint:NSZeroPoint];
 }
 - (void)loadView {
     _canvas = [[DashboardCanvas alloc] initWithFrame:NSMakeRect(0, 0, dashboardWidth, 500)];

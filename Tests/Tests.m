@@ -3,6 +3,7 @@
 #import "Dashboard.h"
 #import "TideGraph.h"
 #import "MenuSurface.h"
+#import "MenuTheme.h"
 #import <sqlite3.h>
 #import <unistd.h>
 
@@ -290,7 +291,9 @@ static int checkAlignment(NSView *source, NSRect row, NSWindow *flyout) {
     NSRect anchor = [source.window convertRectToScreen:[source convertRect:row toView:nil]];
     NSView *detail = [(NSScrollView *)flyout.contentView documentView];
     NSView *first;
-    if (@available(macOS 26, *))
+    if (menuTheme() != ThemeTide)
+        first = [(MenuCanvas *)detail sheet];
+    else if (@available(macOS 26, *))
         first = firstSubviewOfClass(detail, NSGlassEffectView.class);
     else
         first = firstSubviewOfClass(detail, NSVisualEffectView.class);
@@ -450,21 +453,39 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     CHECK(checkBackdrop(background, parent) == 0);
     MenuCanvas *canvas = [(NSScrollView *)dashboard.view documentView];
     CHECK(canvas.highlightedSection == NSNotFound);
-    if (@available(macOS 26, *)) {
+    if (menuTheme() != ThemeTide) {
+        NSAppearanceName name = menuTheme() == ThemeFolio ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua;
+        CHECK([canvas.sheet.effectiveAppearance.name isEqual:name]);
+    } else if (@available(macOS 26, *)) {
         NSGlassEffectView *glass = (NSGlassEffectView *)firstSubviewOfClass(canvas, NSGlassEffectView.class);
         CHECK(glass && glass.style == NSGlassEffectViewStyleClear && !glass.tintColor);
     }
     NSArray *ids = @[@(CPU), @(GPU), @(Memory), @(Network), @(Battery), @(Disk), @(Sensors)];
     NSArray *children = canvas.accessibilityChildren;
-    CHECK(children.count == ids.count + 1);
-    CHECK(NSHeight(canvas.bounds) < 360);
+    CHECK(children.count == ids.count + 2);
+    CHECK(NSHeight(canvas.bounds) <= 410);
     CHECK(firstSubviewOfClass(canvas, NSSegmentedControl.class) == nil);
-    CHECK([[children.lastObject accessibilityLabel] isEqual:menuAppName()]);
+    CHECK([[children[ids.count] accessibilityLabel] isEqual:menuAppName()]);
+    NSButton *gear = children.lastObject;
+    CHECK([gear.accessibilityLabel isEqual:@"Settings"] && gear.action == @selector(showSettings:));
+    [parent.contentView layoutSubtreeIfNeeded];
+    NSPoint center = [gear convertPoint:NSMakePoint(NSMidX(gear.bounds), NSMidY(gear.bounds))
+                                toView:canvas.superview];
+    NSView *hit = [canvas hitTest:center];
+    CHECK(hit == gear || [hit isDescendantOf:gear]);
     NSSegmentedControl *period = nil;
     NSRect top = NSInsetRect(canvas.visibleRect, 8, 8);
     NSDictionary *controls = [NSDictionary dictionaryWithObjects:[children subarrayWithRange:NSMakeRange(0, ids.count)]
                                                         forKeys:ids];
-    NSMenuItem *quit = [menuAppCommands() itemAtIndex:0];
+    NSMenu *commands = menuAppCommands();
+    NSMenu *settings = [commands itemWithTitle:@"Settings"].submenu;
+    CHECK(settings.numberOfItems == 5);
+    for (NSInteger i = 0; i < (NSInteger)menuThemeNames().count; i++) {
+        NSMenuItem *option = [settings itemAtIndex:i + 1];
+        CHECK(option.tag == i && option.image && menuThemeNamed(option.title) == i);
+        CHECK((option.state == NSControlStateValueOn) == (menuTheme() == i));
+    }
+    NSMenuItem *quit = commands.itemArray.lastObject;
     CHECK([quit.title isEqual:[@"Quit " stringByAppendingString:menuAppName()]]);
     CHECK(quit.action == @selector(terminate:) && [quit.keyEquivalent isEqual:@"q"]);
     for (NSNumber *number in ids) {
@@ -496,7 +517,8 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
             CHECK(period.selectedSegment == 1);
         }
         if (section == Memory) {
-            CHECK(checkMemoryRing(detail) == 0);
+            if (menuTheme() == ThemeTide)
+                CHECK(checkMemoryRing(detail) == 0);
             CHECK([summary containsString:@"3.0 GB of 4.0 GB"]);
             for (id item in detail.accessibilityChildren)
                 if ([[item accessibilityLabel] hasPrefix:@"Swap"]) {
@@ -570,7 +592,8 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     [canvas mouseDown:pointerEvent(canvas, batteryRect, NSEventTypeLeftMouseDown, 0)];
     [canvas mouseMoved:pointerEvent(canvas, cpuRect, NSEventTypeMouseMoved, 0)];
     CHECK(canvas.highlightedSection == Battery);
-    [canvas mouseMoved:pointerEvent(canvas, NSMakeRect(25, 302, 40, 20), NSEventTypeMouseMoved, 0)];
+    [canvas mouseMoved:pointerEvent(canvas, NSMakeRect(25, NSHeight(canvas.bounds) - 34, 40, 20),
+                                    NSEventTypeMouseMoved, 0)];
     CHECK(canvas.highlightedSection == NSNotFound && period.selectedSegment == 0);
     [canvas mouseMoved:pointerEvent(canvas, cpuRect, NSEventTypeMouseMoved, 0)];
     CHECK(canvas.highlightedSection == CPU && period.selectedSegment == 1);
@@ -681,7 +704,12 @@ int main(void) {
         CHECK(checkBatteryAlerts() == 0);
         CHECK(checkChargeHistory() == 0);
         CHECK(checkScrollFade() == 0);
-        CHECK(checkFlyouts(second, battery) == 0);
+        CHECK(menuThemeNamed(nil) == ThemeTide && menuThemeNamed(@"unknown") == ThemeTide);
+        for (NSString *theme in menuThemeNames()) {
+            setMenuTheme(menuThemeNamed(theme));
+            CHECK(checkFlyouts(second, battery) == 0);
+        }
+        setMenuTheme(ThemeTide);
         NSLog(@"Passed readout, sampling, sleep reset, history, storage, battery, network, and flyout checks.");
     }
     return 0;

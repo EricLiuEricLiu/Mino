@@ -1,20 +1,36 @@
 #import "TideGraph.h"
 #import "MenuDrawing.h"
 
-static NSColor *rgb(unsigned int hex) {
-    return [NSColor colorWithSRGBRed:(hex >> 16) / 255.0 green:((hex >> 8) & 255) / 255.0
-                                blue:(hex & 255) / 255.0 alpha:1];
-}
-
 NSColor *tideColor(Section section) {
+    if (menuTheme() == ThemeFolio) {
+        if (section == Battery) return menuRGB(0x14744e);
+        if (section == Sensors) return menuRGB(0xb43326);
+        return menuRGB(0xa93a22);
+    }
+    if (menuTheme() == ThemeTerminal) {
+        if (section == Sensors) return menuRGB(0xffb872);
+        return primarySeries();
+    }
+    if (menuTheme() == ThemeOrbit) {
+        switch (section) {
+        case CPU: return menuRGB(0xd6a3ff);
+        case GPU: return menuRGB(0x65e7ff);
+        case Memory: return menuRGB(0xff94c3);
+        case Network: return menuRGB(0x91b4ff);
+        case Battery: return menuRGB(0x78f1c7);
+        case Disk: return menuRGB(0xffd182);
+        case Sensors: return menuRGB(0xff8b89);
+        default: return NSColor.secondaryLabelColor;
+        }
+    }
     switch (section) {
-    case CPU: return rgb(0x84bdff);
-    case GPU: return rgb(0xc5a3ff);
-    case Memory: return rgb(0x75e3da);
-    case Network: return rgb(0x80d2ff);
-    case Battery: return rgb(0x7ee3ab);
-    case Disk: return rgb(0xffc17c);
-    case Sensors: return rgb(0xff998c);
+    case CPU: return menuRGB(0x84bdff);
+    case GPU: return menuRGB(0xc5a3ff);
+    case Memory: return menuRGB(0x75e3da);
+    case Network: return menuRGB(0x80d2ff);
+    case Battery: return menuRGB(0x7ee3ab);
+    case Disk: return menuRGB(0xffc17c);
+    case Sensors: return menuRGB(0xff998c);
     default: return NSColor.secondaryLabelColor;
     }
 }
@@ -32,7 +48,10 @@ NSColor *tideChangeColor(TideDirection direction) {
     switch (direction) {
     case TideGain: return tideColor(Battery);
     case TideLoss: return tideColor(Sensors);
-    case TideSteady: return rgb(0x9cafca);
+    case TideSteady:
+        if (menuTheme() == ThemeFolio) return menuRGB(0x817769);
+        if (menuTheme() == ThemeTerminal) return menuRGB(0x719885);
+        return menuRGB(0x9cafca);
     }
 }
 
@@ -85,7 +104,7 @@ void drawChargingIntervals(History *history, NSUInteger range, NSTimeInterval ti
 
 static NSDictionary *axisStyle(void) {
     return @{ NSFontAttributeName:menuFont(10),
-              NSForegroundColorAttributeName:[NSColor colorWithWhite:1 alpha:.68] };
+              NSForegroundColorAttributeName:[menuInk() colorWithAlphaComponent:.68] };
 }
 
 static NSRect drawBatteryScale(NSRect rect, NSArray<NSString *> *labels) {
@@ -93,7 +112,7 @@ static NSRect drawBatteryScale(NSRect rect, NSArray<NSString *> *labels) {
     NSDictionary *style = axisStyle();
     for (NSUInteger i = 0; i < labels.count; i++) {
         CGFloat y = NSMaxY(rect) - NSHeight(rect) * i / (labels.count - 1);
-        [[NSColor colorWithWhite:1 alpha:.12] setFill];
+        [menuRule() setFill];
         NSRectFillUsingOperation(NSMakeRect(NSMinX(rect), y, NSWidth(rect), .5), NSCompositingOperationSourceOver);
         [labels[i] drawAtPoint:NSMakePoint(NSMaxX(rect) + 5, y - 6) withAttributes:style];
     }
@@ -172,7 +191,7 @@ static void finishPath(NSBezierPath *path, NSRect rect, NSColor *color, BOOL min
         [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(p.x - 2, p.y - 2, 4, 4)] fill];
         return;
     }
-    if (!mini) {
+    if (!mini && menuTheme() != ThemeFolio && menuTheme() != ThemeTerminal) {
         NSBezierPath *area = [path copy];
         NSPoint start[3];
         [path elementAtIndex:0 associatedPoints:start];
@@ -189,7 +208,7 @@ static void finishPath(NSBezierPath *path, NSRect rect, NSColor *color, BOOL min
     [color setStroke];
     path.lineCapStyle = NSLineCapStyleRound;
     path.lineJoinStyle = NSLineJoinStyleRound;
-    path.lineWidth = mini ? 1.25 : 2;
+    path.lineWidth = menuTheme() == ThemeFolio ? (mini ? 1 : 1.5) : (mini ? 1.25 : 2);
     [path stroke];
 }
 
@@ -222,6 +241,21 @@ void drawTideGraph(History *history, Section s, NSUInteger range, NSTimeInterval
         low = 0;
         high = fmax(s == Network ? 1 : 20, high * 1.12);
     }
+    // Orbit uses a column for each measured bucket. The directional trend graphs
+    // keep their change colors and gaps even when the other charts use columns.
+    if (menuTheme() == ThemeOrbit && !trend) {
+        CGFloat pitch = NSWidth(rect) / n;
+        [tideColor(s) setFill];
+        for (NSUInteger i = 0; i < n; i++) {
+            if (!isfinite(values[i]))
+                continue;
+            CGFloat h = MAX(1, NSHeight(rect) * values[i] / high);
+            CGFloat width = MAX(.5, pitch - (mini ? .25 : .5));
+            NSRect bar = NSMakeRect(NSMinX(rect) + pitch * i, NSMaxY(rect) - h, width, h);
+            NSRectFill(bar);
+        }
+        return;
+    }
     // Sampling is sparser for storage and temperature while the menu is closed.
     // Break the path at longer gaps so sleep never looks like a measured change.
     NSUInteger gap = trend && range == HistoryRecent ? 7 : 2;
@@ -249,7 +283,10 @@ void drawTideGraph(History *history, Section s, NSUInteger range, NSTimeInterval
             path = [NSBezierPath bezierPath];
             [path moveToPoint:contiguous ? previous : p];
         }
-        if (contiguous) {
+        if (contiguous && menuTheme() == ThemeTerminal) {
+            [path lineToPoint:NSMakePoint(p.x, previous.y)];
+            [path lineToPoint:p];
+        } else if (contiguous) {
             // Monotone tangents keep peaks at measured values, including at color changes.
             CGFloat span = p.x - previous.x, slope = (p.y - previous.y) / span;
             CGFloat endSlope = 0;

@@ -1,4 +1,5 @@
 #import "MenuSurface.h"
+#import "MenuTheme.h"
 #import <QuartzCore/QuartzCore.h>
 
 NSString *menuAppName(void) {
@@ -7,13 +8,16 @@ NSString *menuAppName(void) {
 
 NSMenu *menuAppCommands(void) {
     NSMenu *menu = [NSMenu new];
+    NSMenuItem *settings = [menu addItemWithTitle:@"Settings" action:nil keyEquivalent:@""];
+    settings.image = [NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:nil];
+    settings.submenu = themeSettingsMenu(NSApp.delegate);
+    [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:[@"Quit " stringByAppendingString:menuAppName()]
                     action:@selector(terminate:)
              keyEquivalent:@"q"];
     return menu;
 }
 
-static const CGFloat sectionCornerRadius = 22;
 static const CGFloat backdropExpansion = 156;
 
 // Distances are negative inside a panel. The shadow starts fading under the glass,
@@ -299,12 +303,7 @@ static id graduatedBlur(CALayer *layer, id blur, id mask) {
 @implementation SectionContent
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
-    CGFloat radius = sectionCornerRadius;
-    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:radius yRadius:radius];
-    NSGradient *wash = [[NSGradient alloc]
-        initWithStartingColor:[NSColor colorWithSRGBRed:.14 green:.21 blue:.31 alpha:.85]
-                  endingColor:[NSColor colorWithSRGBRed:.06 green:.11 blue:.19 alpha:.89]];
-    [wash drawInBezierPath:shape angle:62];
+    drawMenuBackground(self.bounds);
     // The shared renderers and hit targets use document coordinates, including while scrolling.
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform *offset = [NSAffineTransform transform];
@@ -329,10 +328,13 @@ static id graduatedBlur(CALayer *layer, id blur, id mask) {
         content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         _sheet = content;
         NSView *surface;
-        if (@available(macOS 26, *)) {
+        if (menuTheme() != ThemeTide) {
+            surface = content;
+            surface.frame = panel;
+        } else if (@available(macOS 26, *)) {
             NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:panel];
             glass.style = NSGlassEffectViewStyleClear;
-            glass.cornerRadius = sectionCornerRadius;
+            glass.cornerRadius = menuCornerRadius();
             glass.contentView = content;
             surface = glass;
         } else {
@@ -341,12 +343,13 @@ static id graduatedBlur(CALayer *layer, id blur, id mask) {
             frost.material = NSVisualEffectMaterialMenu;
             frost.state = NSVisualEffectStateActive;
             frost.wantsLayer = YES;
-            frost.layer.cornerRadius = sectionCornerRadius;
+            frost.layer.cornerRadius = menuCornerRadius();
             frost.layer.masksToBounds = YES;
             [frost addSubview:content];
             surface = frost;
         }
-        surface.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        surface.appearance = [NSAppearance appearanceNamed:menuTheme() == ThemeFolio ?
+                                                          NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
         surface.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [self addSubview:surface];
     }

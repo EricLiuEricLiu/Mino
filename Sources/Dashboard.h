@@ -7,6 +7,7 @@
 @property(copy) void (^sectionChanged)(Section);
 @property(strong) History *archive;
 - (void)dismissFlyouts;
+- (void)reloadTheme;
 - (void)update:(SystemSample)sample
        battery:(BatterySample)battery
        history:(NSData *)history
