@@ -68,11 +68,11 @@ The large charts use green for increasing charge, more available space, and cool
 
 In Tide, both columns use a dark blue gradient over clear Liquid Glass on macOS 26 and later, or over system menu material on earlier versions.
 
-The active row brightens while its panel is open. Adjacent columns have an eight-point gap. Longer lists scroll. Nested panels align with their target and shift up to fit the screen. Press Escape to close the menu.
+The active row brightens while its panel is open. Terminal uses two-point gaps between panels and three-point corners. Other themes keep an eight-point gap. Longer lists scroll. Nested panels align with their target and shift up to fit the screen. Press Escape to close the menu.
 
 The main menu and flyouts share one click-through backdrop. The blur stays at full strength between columns, then fades over 132 points beyond the panels. The same mask varies the blur radius and opacity where AppKit supports it. A separate neutral shadow softens the edges. The app falls back to a masked Gaussian blur if the variable filter is unavailable and keeps the system material for Reduce Transparency or unfamiliar layer structures.
 
-The small M at the bottom opens macOS utilities and Quit Mino. You can also Control-click the readout to quit. Reopening the app opens its dropdown if macOS places its readout under the hidden-items chevron.
+The toolbox at the bottom left opens a menu with icons for Activity Monitor, Console, Terminal, Disk Utility, System Information, Network Settings, Battery Settings, and Mino. The center M opens Settings and Quit Mino. You can also Control-click the readout to quit. Reopening the app opens its dropdown if macOS places its readout under the hidden-items chevron.
 
 ## Measurements
 

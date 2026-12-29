@@ -6,7 +6,6 @@
 #import <SystemConfiguration/SystemConfiguration.h>
 
 static const CGFloat flyoutInset = 8;
-static const CGFloat columnGap = 8;
 
 static NSString *units(double value, NSString *unit, int digits) {
     return isfinite(value) ? [NSString stringWithFormat:@"%.*f%@", digits, value, unit] : @"—";
@@ -107,7 +106,6 @@ typedef NS_ENUM(NSInteger, Kind) {
     Cores,
     Storage,
     Chart,
-    Utilities,
     Disconnect,
     UptimeCard,
     ScreenUsage,
@@ -131,7 +129,7 @@ typedef NS_ENUM(NSInteger, Kind) {
 @interface Flyout ()
 - (void)hover:(NSString *)target rect:(NSRect)rect;
 - (void)exitCanvas;
-- (void)activate:(NSString *)target sender:(NSView *)view;
+- (void)activate:(NSString *)target;
 @end
 
 @interface FlyoutCanvas : MenuCanvas
@@ -148,7 +146,6 @@ typedef NS_ENUM(NSInteger, Kind) {
     NSTrackingArea *_tracking;
     NSPopUpButton *_range;
     NSString *_hoverTarget;
-    NSMutableArray<NSButton *> *_buttons;
     NSButton *_disconnect;
 }
 - (void)updateTrackingAreas {
@@ -233,7 +230,7 @@ typedef NS_ENUM(NSInteger, Kind) {
     NSRect r = NSZeroRect;
     NSString *target = [self targetAt:[self convertPoint:e.locationInWindow fromView:nil] rect:&r];
     if ([target hasPrefix:@"action/"])
-        [self.owner activate:[target substringFromIndex:7] sender:self];
+        [self.owner activate:[target substringFromIndex:7]];
     else if (target)
         [self.owner hover:target rect:[self.window convertRectToScreen:[self convertRect:r toView:nil]]];
 }
@@ -241,12 +238,12 @@ typedef NS_ENUM(NSInteger, Kind) {
     self.rangeIndex = sender.indexOfSelectedItem;
     sender.superview.needsDisplay = YES;
 }
-- (void)utility:(NSButton *)sender {
-    [self.owner activate:sender.identifier sender:sender];
+- (void)disconnect:(NSButton *)sender {
+    [self.owner activate:sender.identifier];
 }
 - (void)layoutCards {
     CGFloat y = flyoutInset, w = NSWidth(self.frame);
-    BOOL chart = NO, footer = NO;
+    BOOL chart = NO;
     _disconnect.hidden = YES;
     NSMutableArray *elements = [NSMutableArray array];
     NSView *section = self.sheet;
@@ -259,7 +256,7 @@ typedef NS_ENUM(NSInteger, Kind) {
             [elements addObject:picker];
         } else if (c.kind == Disconnect) {
             if (!_disconnect) {
-                _disconnect = [NSButton buttonWithTitle:@"Disconnect" target:self action:@selector(utility:)];
+                _disconnect = [NSButton buttonWithTitle:@"Disconnect" target:self action:@selector(disconnect:)];
                 _disconnect.bezelStyle = NSBezelStyleRounded;
                 _disconnect.bezelColor = NSColor.systemRedColor;
             }
@@ -269,49 +266,6 @@ typedef NS_ENUM(NSInteger, Kind) {
             _disconnect.identifier = c.target;
             _disconnect.frame = NSMakeRect(12, y - flyoutInset, w - 40, 26);
             [elements addObject:_disconnect];
-        } else if (c.kind == Utilities) {
-            footer = YES;
-            NSString *utility = [_page isEqual:@"Network"]   ? @"Network Settings"
-                                : [_page isEqual:@"Battery"] ? @"Battery Settings"
-                                : [_page isEqual:@"Disk"]    ? @"Disk Utility"
-                                                             : @"System Information";
-            NSArray *names = @[ @"Activity Monitor", @"Console", @"Terminal", utility, menuAppName() ];
-            if (!_buttons)
-                _buttons = [NSMutableArray array];
-            for (NSUInteger i = 0; i < names.count; i++) {
-                NSString *name = names[i];
-                NSButton *b = i < _buttons.count ? _buttons[i] : nil;
-                if (!b) {
-                    b = [[NSButton alloc] init];
-                    b.bordered = NO;
-                    b.target = self;
-                    b.action = @selector(utility:);
-                    b.imageScaling = NSImageScaleProportionallyDown;
-                    b.imagePosition = NSImageOnly;
-                    [_buttons addObject:b];
-                }
-                if (![b.identifier isEqual:name]) {
-                    b.identifier = name;
-                    b.toolTip = name;
-                    b.accessibilityLabel = name;
-                    BOOL ownMenu = [name isEqual:menuAppName()];
-                    if (ownMenu || [name hasSuffix:@" Settings"])
-                        b.image = [NSImage
-                            imageWithSystemSymbolName:ownMenu ? @"chart.bar.xaxis"
-                                                      : [name isEqual:@"Battery Settings"] ? @"battery.100"
-                                                                                           : @"network"
-                             accessibilityDescription:name];
-                    else
-                        b.image = [NSWorkspace.sharedWorkspace
-                            iconForFile:[NSString
-                                            stringWithFormat:@"/System/Applications/Utilities/%@.app", name]];
-                }
-                if (b.superview != section)
-                    [section addSubview:b];
-                b.frame = NSMakeRect(16 + i * (w - 72) / 4, y - flyoutInset + 5, 24, 24);
-                b.hidden = NO;
-                [elements addObject:b];
-            }
         } else if (c.kind == Chart) {
             chart = YES;
             if (!_range) {
@@ -369,9 +323,6 @@ typedef NS_ENUM(NSInteger, Kind) {
     section.needsDisplay = YES;
     if (!chart)
         _range.hidden = YES;
-    if (!footer)
-        for (NSButton *b in _buttons)
-            b.hidden = YES;
     self.accessibilityChildren = elements;
     [self setFrameSize:NSMakeSize(w, y + 8)];
 }
@@ -781,7 +732,6 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
     if (!_child) {
         _child = [Flyout new];
         _child.drawPrimary = self.drawPrimary;
-        _child.openUtility = self.openUtility;
         __weak Flyout *weakSelf = self;
         _child.pointerExited = ^{
             [weakSelf exitCanvas];
@@ -796,7 +746,7 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
                  sample:_sample
                 history:_canvas.history];
 }
-- (void)activate:(NSString *)target sender:(NSView *)view {
+- (void)activate:(NSString *)target {
     if ([target hasPrefix:@"disconnect/"]) {
         NSString *identifier = [target substringFromIndex:11];
         SCNetworkConnectionRef connection =
@@ -807,25 +757,13 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
         if (stopped)
             [self dismiss];
         else
-            [self activate:@"Network Settings" sender:view];
+            [NSWorkspace.sharedWorkspace openURL:networkSettingsURL()];
         return;
     }
     if ([target hasPrefix:@"Finder/"]) {
         [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:[target substringFromIndex:6]]];
         return;
     }
-    if ([target isEqual:@"Battery Settings"]) {
-        [NSWorkspace.sharedWorkspace
-            openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Battery-Settings.extension"]];
-        return;
-    }
-    if ([target isEqual:@"Network Settings"]) {
-        [NSWorkspace.sharedWorkspace
-            openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Network-Settings.extension"]];
-        return;
-    }
-    if (self.openUtility)
-        self.openUtility(target, view);
 }
 - (Card *)card:(Kind)kind height:(CGFloat)height {
     Card *c = [Card new];
@@ -882,7 +820,6 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
             row(@"Peak clock", units(d ? d.hardware.maxGPUClock : NAN, @" GHz", 2))
         ]];
         [self processes:d.gpuProcesses title:@"GPU Processes" section:GPU];
-        [self card:Utilities height:33];
         return;
     }
     [self primary:CPU height:31 target:@"history/CPU"];
@@ -890,7 +827,6 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
     [self processes:d.processes title:@"CPU Processes" section:CPU];
     [self primary:Load height:25 target:@"history/Load"];
     [self primary:Uptime height:25 target:@"Uptime"];
-    [self card:Utilities height:33];
 }
 - (void)memory:(Details *)d {
     double ram = NSProcessInfo.processInfo.physicalMemory;
@@ -917,7 +853,6 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
         swap.progress = (double)_sample.swapUsed / _sample.swapTotal;
         swap.height = 40;
     }
-    [self card:Utilities height:33];
 }
 - (void)network:(Details *)d {
     [self primary:Network height:150 target:@"history/Network"];
@@ -959,7 +894,6 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
     [self list:@"IP Addresses"
           rows:addresses.count ? addresses : @[ row(d.network ? @"No active interface" : @"Reading interfaces…", @"") ]];
     [self processes:d.networkProcesses title:@"Processes" section:Network];
-    [self card:Utilities height:33];
 }
 - (void)interface:(Details *)d {
     _width = 220;
@@ -1046,7 +980,6 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
                                    : d.checkingHealth || !d ? @"Checking…" : @"N/A";
     health.progress = d.batteryHealth ? d.batteryHealth.doubleValue / 100 : NAN;
     health.section = Battery;
-    [self card:Utilities height:33];
 }
 - (void)batteryDetails:(Details *)d {
     _width = 225;
@@ -1132,7 +1065,6 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
               row(@"CPU Performance Cores", units(d ? d.performanceGHz : NAN, @" GHz", 2)),
               row(@"Graphics", units(d ? d.hardware.gpuGHz : NAN, @" GHz", 2))
           ]];
-    [self card:Utilities height:33];
 }
 - (void)configure:(Details *)d {
     _width = 270;
@@ -1181,7 +1113,6 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
         }
         [self card:DiskActivity height:150].target = @"history/Disk Activity";
         [self processes:d.diskProcesses title:@"Processes" section:Disk];
-        [self card:Utilities height:33];
     } else if ([_page hasPrefix:@"volume/"]) {
         _width = 220;
         for (MountedDisk *volume in d.networkDisks) {
@@ -1260,6 +1191,7 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
     CGFloat top = MIN(NSMaxY(screen), MAX(NSMinY(screen) + firstCard, NSMaxY(anchor) + flyoutInset));
     CGFloat h = MIN(top - NSMinY(screen), NSHeight(_canvas.frame));
     // The two transparent window margins share the gap between glass edges.
+    CGFloat columnGap = menuTheme() == ThemeTerminal ? 2 : 8;
     CGFloat overlap = 2 * flyoutInset - columnGap;
     CGFloat x = NSMinX(parent.frame) - _width + overlap;
     if (x < NSMinX(screen))

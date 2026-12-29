@@ -7,7 +7,6 @@
 @property(strong) NSSegmentedControl *periodControl;
 @property Section metric;
 @property(copy) void (^drawPrimary)(Section section, NSRect card);
-@property(copy) void (^openUtility)(NSString *name, NSView *sender);
 @property(copy) void (^pointerExited)(void);
 @property(readonly) NSPanel *panel;
 @property(readonly) BOOL containsPointer;

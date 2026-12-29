@@ -305,7 +305,7 @@ static int checkAlignment(NSView *source, NSRect row, NSWindow *flyout) {
     CGFloat room = MAX(NSMinX(parent) - NSMinX(screen), NSMaxX(screen) - NSMaxX(parent));
     CGFloat gap = MAX(NSMinX(parent) - NSMaxX(card), NSMinX(card) - NSMaxX(parent));
     if (room >= NSWidth(flyout.frame))
-        CHECK(fabs(gap - 8) <= .5);
+        CHECK(fabs(gap - (menuTheme() == ThemeTerminal ? 2 : 8)) <= .5);
     CGFloat expected = MIN(NSMaxY(screen) - 8, MAX(NSMaxY(anchor), NSMinY(screen) + NSHeight(card) + 8));
     CHECK(fabs(expected - NSMaxY(card)) <= .5);
     return 0;
@@ -462,10 +462,15 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     }
     NSArray *ids = @[@(CPU), @(GPU), @(Memory), @(Network), @(Battery), @(Disk), @(Sensors)];
     NSArray *children = canvas.accessibilityChildren;
-    CHECK(children.count == ids.count + 2);
+    CHECK(children.count == ids.count + 3);
     CHECK(NSHeight(canvas.bounds) <= 410);
     CHECK(firstSubviewOfClass(canvas, NSSegmentedControl.class) == nil);
-    CHECK([[children[ids.count] accessibilityLabel] isEqual:menuAppName()]);
+    CHECK([[children[ids.count + 1] accessibilityLabel] isEqual:menuAppName()]);
+    NSButton *tools = children[ids.count];
+    CHECK([tools.accessibilityLabel isEqual:@"Toolbox"] && tools.action == @selector(showToolbox:));
+    CHECK(tools.image && NSMidX(tools.frame) < NSWidth(canvas.sheet.bounds) / 4);
+    if (menuTheme() == ThemeTerminal)
+        CHECK(menuCornerRadius() == 3);
     NSButton *gear = children.lastObject;
     CHECK([gear.accessibilityLabel isEqual:@"Settings"] && gear.action == @selector(showSettings:));
     [parent.contentView layoutSubtreeIfNeeded];
@@ -473,6 +478,26 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
                                 toView:canvas.superview];
     NSView *hit = [canvas hitTest:center];
     CHECK(hit == gear || [hit isDescendantOf:gear]);
+    center = [tools convertPoint:NSMakePoint(NSMidX(tools.bounds), NSMidY(tools.bounds))
+                          toView:canvas.superview];
+    hit = [canvas hitTest:center];
+    CHECK(hit == tools || [hit isDescendantOf:tools]);
+    NSMenu *toolbox = menuToolbox(canvas);
+    NSArray *utilities = @[ @"Activity Monitor", @"Console", @"Terminal", @"Disk Utility", @"System Information" ];
+    NSArray *shortcuts = [utilities arrayByAddingObjectsFromArray:@[ @"Network Settings", @"Battery Settings" ]];
+    CHECK(toolbox.numberOfItems == (NSInteger)shortcuts.count + 3);
+    for (NSString *name in shortcuts) {
+        NSMenuItem *item = [toolbox itemWithTitle:name];
+        CHECK(item.image && item.target == canvas && item.action == @selector(openShortcut:));
+        NSURL *url = item.representedObject;
+        if ([utilities containsObject:name])
+            CHECK(url.isFileURL && [url.lastPathComponent.stringByDeletingPathExtension isEqual:name]);
+        else
+            CHECK([url.scheme isEqual:@"x-apple.systempreferences"] &&
+                  [url.absoluteString containsString:[name stringByReplacingOccurrencesOfString:@" " withString:@"-"]]);
+    }
+    NSMenuItem *app = [toolbox itemWithTitle:menuAppName()];
+    CHECK(app.image && [app.submenu itemWithTitle:@"Settings"].submenu);
     NSSegmentedControl *period = nil;
     NSRect top = NSInsetRect(canvas.visibleRect, 8, 8);
     NSDictionary *controls = [NSDictionary dictionaryWithObjects:[children subarrayWithRange:NSMakeRange(0, ids.count)]
@@ -504,6 +529,8 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         CHECK(checkBackdrop(background, parent) == 0);
         NSView *detail = [(NSScrollView *)flyout.contentView documentView];
         CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) == NSWidth(canvas.bounds));
+        for (id element in detail.accessibilityChildren)
+            CHECK(![element isKindOfClass:NSButton.class]);
         CHECK(detail.subviews.count == 1);
         period = (NSSegmentedControl *)firstSubviewOfClass(detail, NSSegmentedControl.class);
         CHECK(period.segmentCount == 3);

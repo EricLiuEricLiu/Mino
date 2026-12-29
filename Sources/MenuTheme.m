@@ -54,7 +54,7 @@ CGFloat menuCornerRadius(void) {
     case ThemeTide: return 22;
     case ThemeOrbit: return 26;
     case ThemeFolio: return 12;
-    case ThemeTerminal: return 7;
+    case ThemeTerminal: return 3;
     }
 }
 

@@ -175,6 +175,31 @@ static NSString *rowName(Section section) {
     }
 }
 
+static NSImage *toolboxIcon(void) {
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 16) flipped:YES drawingHandler:^BOOL(NSRect rect) {
+        (void)rect;
+        [NSColor.blackColor setStroke];
+        NSBezierPath *casePath = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(1, 4, 16, 11)
+                                                                 xRadius:2 yRadius:2];
+        casePath.lineWidth = 1.3;
+        casePath.lineJoinStyle = NSLineJoinStyleRound;
+        [casePath moveToPoint:NSMakePoint(6, 4)];
+        [casePath lineToPoint:NSMakePoint(6, 1.5)];
+        [casePath lineToPoint:NSMakePoint(12, 1.5)];
+        [casePath lineToPoint:NSMakePoint(12, 4)];
+        [casePath moveToPoint:NSMakePoint(1, 8.5)];
+        [casePath lineToPoint:NSMakePoint(17, 8.5)];
+        for (CGFloat x = 5; x <= 13; x += 8) {
+            [casePath moveToPoint:NSMakePoint(x, 7)];
+            [casePath lineToPoint:NSMakePoint(x, 11)];
+        }
+        [casePath stroke];
+        return YES;
+    }];
+    image.template = YES;
+    return image;
+}
+
 static NSImage *minoMark(void) {
     return [NSImage imageWithSize:NSMakeSize(20, 16) flipped:YES drawingHandler:^BOOL(NSRect rect) {
         (void)rect;
@@ -202,7 +227,7 @@ static NSImage *minoMark(void) {
     NSRect _rects[Launchers];
     NSInteger _period[Launchers];
     NSArray<NSImage *> *_symbols;
-    NSButton *_logo, *_settings;
+    NSButton *_toolbox, *_logo, *_settings;
     NSSegmentedControl *_range;
     Flyout *_flyout;
     Section _reported, _selected, _hovered;
@@ -233,7 +258,7 @@ static NSImage *minoMark(void) {
         _range.accessibilityLabel = @"Chart interval";
         _range.controlSize = NSControlSizeSmall;
         _range.selectedSegment = _period[_selected];
-        _logo = [NSButton buttonWithImage:minoMark() target:self action:@selector(launch:)];
+        _logo = [NSButton buttonWithImage:minoMark() target:self action:@selector(showAppMenu:)];
         _logo.bordered = NO;
         _logo.toolTip = [menuAppName() stringByAppendingString:@" menu"];
         _logo.accessibilityLabel = menuAppName();
@@ -242,6 +267,13 @@ static NSImage *minoMark(void) {
         CGFloat footerY = NSHeight(self.bounds) - 2 * sheetInset - 34;
         _logo.frame = NSMakeRect(NSMidX(self.sheet.bounds) - 19, footerY, 38, 29);
         [self.sheet addSubview:_logo];
+        _toolbox = [NSButton buttonWithImage:toolboxIcon() target:self action:@selector(showToolbox:)];
+        _toolbox.bordered = NO;
+        _toolbox.contentTintColor = [menuInk() colorWithAlphaComponent:.78];
+        _toolbox.toolTip = @"Toolbox";
+        _toolbox.accessibilityLabel = @"Toolbox";
+        _toolbox.frame = NSMakeRect(13, footerY, 32, 29);
+        [self.sheet addSubview:_toolbox];
         NSImage *gear = [NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:@"Settings"];
         _settings = [NSButton buttonWithImage:gear target:self action:@selector(showSettings:)];
         _settings.bordered = NO;
@@ -333,6 +365,7 @@ static NSImage *minoMark(void) {
         element.accessibilityFrameInParentSpace = rect;
         [accessibility addObject:element];
     }
+    [accessibility addObject:_toolbox];
     [accessibility addObject:_logo];
     [accessibility addObject:_settings];
     self.accessibilityChildren = accessibility;
@@ -345,31 +378,19 @@ static NSImage *minoMark(void) {
     NSPoint location = NSMakePoint(NSWidth(button.bounds) - menu.size.width, NSHeight(button.bounds));
     [menu popUpMenuPositioningItem:nil atLocation:location inView:button];
 }
-- (void)launch:(NSButton *)button {
-    NSMenu *menu = menuAppCommands();
-    [menu insertItem:NSMenuItem.separatorItem atIndex:0];
-    for (NSString *name in @[ @"System Information", @"Terminal", @"Console", @"Activity Monitor" ]) {
-        NSMenuItem *item = [menu insertItemWithTitle:name action:@selector(openUtility:)
-                                      keyEquivalent:@"" atIndex:0];
-        item.target = self;
-    }
-    [menu popUpMenuPositioningItem:nil atLocation:NSZeroPoint inView:button];
+- (void)showToolbox:(NSButton *)button {
+    [self hideSection];
+    [menuToolbox(self) popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSHeight(button.bounds))
+                                          inView:button];
 }
-- (void)openUtility:(NSMenuItem *)item {
-    [self launchName:item.title sender:self];
+- (void)showAppMenu:(NSButton *)button {
+    [self hideSection];
+    [menuAppCommands() popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSHeight(button.bounds))
+                                              inView:button];
 }
-- (void)launchName:(NSString *)name sender:(NSView *)button {
-    if ([name isEqual:menuAppName()]) {
-        NSMenu *menu = menuAppCommands();
-        [menu popUpMenuPositioningItem:nil atLocation:NSZeroPoint inView:button];
-        return;
-    }
-    NSURL *url = [NSURL
-        fileURLWithPath:[@"/System/Applications/Utilities"
-                            stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"app"]]];
-    [NSWorkspace.sharedWorkspace openApplicationAtURL:url
-                                        configuration:NSWorkspaceOpenConfiguration.configuration
-                                    completionHandler:nil];
+- (void)openShortcut:(NSMenuItem *)item {
+    if ([NSWorkspace.sharedWorkspace openURL:item.representedObject])
+        [self.window close];
 }
 
 - (void)updateTrackingAreas {
@@ -482,9 +503,6 @@ static NSImage *minoMark(void) {
         };
         _flyout.drawPrimary = ^(Section section, NSRect card) {
             [weakSelf drawSection:section inRect:card];
-        };
-        _flyout.openUtility = ^(NSString *name, NSView *sender) {
-            [weakSelf launchName:name sender:sender];
         };
         _flyout.pointerExited = ^{
             [weakSelf scheduleExit];

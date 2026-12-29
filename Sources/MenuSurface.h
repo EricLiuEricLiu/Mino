@@ -2,6 +2,8 @@
 
 NSString *menuAppName(void);
 NSMenu *menuAppCommands(void);
+NSMenu *menuToolbox(id target);
+NSURL *networkSettingsURL(void);
 
 @interface MenuBackdrop : NSPanel
 + (void)refreshForWindow:(NSWindow *)window;

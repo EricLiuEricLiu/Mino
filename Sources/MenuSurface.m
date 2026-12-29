@@ -18,6 +18,39 @@ NSMenu *menuAppCommands(void) {
     return menu;
 }
 
+NSURL *networkSettingsURL(void) {
+    return [NSURL URLWithString:@"x-apple.systempreferences:com.apple.Network-Settings.extension"];
+}
+
+static void addShortcut(NSMenu *menu, id target, NSString *name, NSURL *url, NSImage *icon) {
+    NSMenuItem *item = [menu addItemWithTitle:name action:@selector(openShortcut:) keyEquivalent:@""];
+    item.target = target;
+    item.representedObject = url;
+    setMenuPreview(item, icon);
+}
+
+NSMenu *menuToolbox(id target) {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Toolbox"];
+    NSURL *folder = [NSURL fileURLWithPath:@"/System/Applications/Utilities" isDirectory:YES];
+    for (NSString *name in @[ @"Activity Monitor", @"Console", @"Terminal", @"Disk Utility", @"System Information" ]) {
+        NSURL *url = [folder URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"app"]];
+        NSImage *icon = [[NSWorkspace.sharedWorkspace iconForFile:url.path] copy];
+        icon.size = NSMakeSize(20, 20);
+        addShortcut(menu, target, name, url, icon);
+    }
+    [menu addItem:NSMenuItem.separatorItem];
+    addShortcut(menu, target, @"Network Settings", networkSettingsURL(),
+                [NSImage imageWithSystemSymbolName:@"network" accessibilityDescription:nil]);
+    addShortcut(menu, target, @"Battery Settings",
+                [NSURL URLWithString:@"x-apple.systempreferences:com.apple.Battery-Settings.extension"],
+                [NSImage imageWithSystemSymbolName:@"battery.100" accessibilityDescription:nil]);
+    [menu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *app = [menu addItemWithTitle:menuAppName() action:nil keyEquivalent:@""];
+    setMenuPreview(app, [NSImage imageWithSystemSymbolName:@"chart.bar.xaxis" accessibilityDescription:nil]);
+    app.submenu = menuAppCommands();
+    return menu;
+}
+
 static const CGFloat backdropExpansion = 156;
 
 // Distances are negative inside a panel. The shadow starts fading under the glass,
