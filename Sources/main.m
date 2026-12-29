@@ -3,6 +3,7 @@
 #import <ServiceManagement/ServiceManagement.h>
 #import "Dashboard.h"
 #import "Settings.h"
+#import "Worktrees.h"
 #import "MenuSurface.h"
 #import "MenuTheme.h"
 #import "BatteryAlert.h"
@@ -27,6 +28,7 @@ static NSURL *powerLogURL(void) {
     NSArray *_lastFields;
     ReadoutOptions _options;
     SettingsController *_settings;
+    WorktreeController *_worktrees;
     BOOL _openedForPreview;
     NSTimer *_timer;
     CFRunLoopSourceRef _powerSource;
@@ -251,6 +253,8 @@ static BOOL needsSectionSample(Section s) {
 - (void)previewTheme:(MenuTheme)theme visible:(BOOL)visible {
     BOOL changed = menuTheme() != theme;
     setMenuTheme(theme);
+    if (changed && _worktrees.window.visible)
+        [_worktrees reloadTheme];
     if (!visible && _openedForPreview) {
         [_panel close];
     } else if (visible && !_panel.visible) {
@@ -351,6 +355,26 @@ static BOOL needsSectionSample(Section s) {
 - (void)openShortcut:(NSMenuItem *)item {
     if ([NSWorkspace.sharedWorkspace openURL:item.representedObject])
         [_panel close];
+}
+
+- (void)showWorktrees:(id)sender {
+    [_panel close];
+    if (!_worktrees)
+        _worktrees = [WorktreeController new];
+    if (@available(macOS 14, *))
+        [NSApp activate];
+    else
+        [NSApp activateIgnoringOtherApps:YES];
+    [_worktrees showWindow:sender];
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender;
+    if (_worktrees.removing) {
+        [_worktrees showWindow:nil];
+        return NSTerminateCancel;
+    }
+    return NSTerminateNow;
 }
 
 - (void)showSettings:(id)sender {

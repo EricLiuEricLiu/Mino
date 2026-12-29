@@ -1,5 +1,6 @@
 #import "Readout.h"
 #import "Settings.h"
+#import "Worktrees.h"
 #import "BatteryAlert.h"
 #import "Dashboard.h"
 #import "TideGraph.h"
@@ -308,6 +309,60 @@ static int checkMemoryRing(NSView *view) {
     CGFloat xDiameter = (maxX - minX + 1) * NSWidth(area) / bitmap.pixelsWide;
     CGFloat yDiameter = (maxY - minY + 1) * NSHeight(area) / bitmap.pixelsHigh;
     CHECK(fabs(xDiameter - 96) <= 1 && fabs(yDiameter - 96) <= 1);
+    return 0;
+}
+
+@interface WorktreeController (SidebarTests)
+- (void)loadInventory:(NSDictionary *)report;
+@end
+
+static NSDictionary *checkout(NSString *repo, NSString *name, NSString *state, NSUInteger bytes) {
+    return @{@"id":name, @"name":name, @"path":[@"/work" stringByAppendingPathComponent:name],
+             @"common":[repo stringByAppendingPathComponent:@".git"], @"repo":repo,
+             @"state":state, @"bytes":bytes ? @(bytes) : NSNull.null, @"source":@"Git"};
+}
+
+static int checkWorktreeSidebar(void) {
+    WorktreeController *controller = [WorktreeController new];
+    NSArray *rows = @[checkout(@"/a/project", @"one", @"ready", 200),
+                      checkout(@"/b/project", @"two", @"ready", 100),
+                      checkout(@"/a/project", @"three", @"dirty", 50),
+                      checkout(@"/b/project", @"four", @"missing", 0)];
+    [controller loadInventory:@{@"rows":rows}];
+    [controller reloadTheme];
+    NSArray<NSButton *> *views = [controller valueForKey:@"views"];
+    NSView *repos = [controller valueForKey:@"repoList"];
+    NSTextField *size = [controller valueForKey:@"size"], *status = [controller valueForKey:@"status"];
+    NSSegmentedControl *scope = [controller valueForKey:@"scope"];
+    NSButton *select = [controller valueForKey:@"select"];
+    CHECK(views.count == 4 && views[0].state == NSControlStateValueOn && scope.hidden);
+    CHECK([views[0].accessibilityLabel isEqual:@"All worktrees, 4"]);
+    CHECK(repos.subviews.count == 2 && [size.stringValue isEqual:@"350 B"]);
+    NSButton *first = (id)repos.subviews[0], *second = (id)repos.subviews[1];
+    CHECK([first.title isEqual:second.title] && [first.toolTip containsString:@"/a/project"]);
+    CHECK([second.toolTip containsString:@"/b/project"]);
+    [views[1] performClick:nil];
+    CHECK([size.stringValue isEqual:@"300 B"] && [select.title isEqual:@"Select 2 ready"]);
+    [views[2] performClick:nil];
+    CHECK([size.stringValue isEqual:@"50 B"] && !select.enabled);
+    [views[3] performClick:nil];
+    CHECK([size.stringValue isEqual:@"—"] && !select.enabled);
+    [first performClick:nil];
+    CHECK(!scope.hidden && scope.selectedSegment == 0 && [size.stringValue isEqual:@"250 B"]);
+    CHECK([select.title isEqual:@"Select 1 ready"]);
+    [select performClick:nil];
+    [second performClick:nil];
+    CHECK([size.stringValue isEqual:@"100 B"] && [status.stringValue containsString:@"1 outside view"]);
+    CHECK([WorktreeController.storageSummary isEqual:@"350 B"]);
+    [select performClick:nil];
+    scope.selectedSegment = 3;
+    CHECK([scope sendAction:scope.action to:scope.target]);
+    CHECK([status.stringValue hasPrefix:@"1 shown"] && !select.enabled);
+    [controller loadInventory:@{@"rows":@[rows.firstObject]}];
+    [controller reloadTheme];
+    CHECK(views[0].state == NSControlStateValueOn && scope.hidden && repos.subviews.count == 1);
+    CHECK([size.stringValue isEqual:@"200 B"] && [select.title isEqual:@"Select 1 ready"]);
+    [controller close];
     return 0;
 }
 
@@ -702,7 +757,8 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
         [detail display];
         CHECK(detail.accessibilityChildren.count && NSWidth(detail.bounds) == NSWidth(canvas.bounds));
         for (id element in detail.accessibilityChildren)
-            CHECK(![element isKindOfClass:NSButton.class]);
+            CHECK(![element isKindOfClass:NSButton.class] ||
+                  (section == Disk && element == detail.accessibilityChildren.lastObject));
         CHECK(detail.subviews.count == 1);
         period = (NSSegmentedControl *)firstSubviewOfClass(detail, NSSegmentedControl.class);
         CHECK(period.segmentCount == 3);
@@ -746,6 +802,13 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
             CHECK([panelText(hoverPanel(detail, 45, 161)) containsString:@"Battery"]);
         }
         if (section == Disk) {
+            NSButton *link = detail.accessibilityChildren.lastObject;
+            CHECK([link isKindOfClass:NSButton.class] && [link.title isEqual:@"Git Worktrees"]);
+            CHECK(link.action == @selector(showWorktrees:) && link.target == NSApp.delegate && !link.hidden);
+            NSPoint center = [link convertPoint:NSMakePoint(NSMidX(link.bounds), NSMidY(link.bounds))
+                                        toView:detail.superview];
+            CHECK([detail hitTest:center] == link);
+            CHECK([summary rangeOfString:@"Git Worktrees"].location > [summary rangeOfString:@"Processes"].location);
             CHECK([summary containsString:@"0 B/s"]);
             CHECK([summary containsString:@"Network Disks"] && [summary containsString:@"Media"]);
             NSString *storage = panelText(hoverPanel(detail, 50, 228));
@@ -907,6 +970,7 @@ int main(void) {
         CHECK(checkBatteryAlerts() == 0);
         CHECK(checkChargeHistory() == 0);
         CHECK(checkScrollFade() == 0);
+        CHECK(checkWorktreeSidebar() == 0);
         CHECK(menuThemeNamed(nil) == ThemeTide && menuThemeNamed(@"unknown") == ThemeTide);
         for (NSString *theme in menuThemeNames()) {
             setMenuTheme(menuThemeNamed(theme));
