@@ -6,14 +6,25 @@ ICON = Assets/Glacier.icon
 INSTALLED_APP = $(HOME)/Applications/$(NAME).app
 SOURCES = Sources/Settings.m Sources/MenuTheme.m Sources/BatteryAlert.m Sources/TideGraph.m Sources/MenuSurface.m Sources/Sampler.m Sources/Readout.m Sources/Hardware.m Sources/NetworkDetails.m Sources/Details.m Sources/History.m Sources/Flyout.m Sources/Dashboard.m
 HEADERS = Sources/Settings.h Sources/MenuTheme.h Sources/BatteryAlert.h Sources/TideGraph.h Sources/MenuSurface.h Sources/MenuDrawing.h Sources/Sampler.h Sources/Readout.h Sources/Hardware.h Sources/NetworkDetails.h Sources/Details.h Sources/History.h Sources/Flyout.h Sources/Dashboard.h
+SOURCES += Sources/Worktrees.m Sources/WorktreeJob.m
+HEADERS += Sources/Worktrees.h Sources/WorktreeJob.h
+WORKTREES = Worktrees/worker.py Worktrees/discover.py Worktrees/inventory.py Worktrees/removal.py
 FLAGS = -Os -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=13.0
 FRAMEWORKS = -framework QuartzCore -framework AppKit -framework IOKit -framework Metal -framework SystemConfiguration -framework CoreWLAN -framework ServiceManagement -lIOReport -lsqlite3
 
 .PHONY: all run install login test
 all: build/.signed
 
-build/.signed: Sources/main.m $(SOURCES) $(HEADERS) Info.plist Makefile $(RESOURCES)/Glacier.icns
-	mkdir -p "$(APP)/Contents/MacOS"
+build/WorktreeTool: Worktrees/WorktreeTool.mm Makefile
+	mkdir -p build
+	xcrun clang++ -std=c++17 $(FLAGS) -framework Foundation $< -o $@
+	strip -x $@
+	codesign --force --sign - $@
+
+build/.signed: build/WorktreeTool $(WORKTREES) Sources/main.m $(SOURCES) $(HEADERS) Info.plist Makefile $(RESOURCES)/Glacier.icns
+	mkdir -p "$(APP)/Contents/MacOS" "$(RESOURCES)/Worktrees"
+	cp build/WorktreeTool "$(APP)/Contents/MacOS/"
+	cp $(WORKTREES) "$(RESOURCES)/Worktrees/"
 	xcrun clang $(FLAGS) $(FRAMEWORKS) Sources/main.m $(SOURCES) -o "$(BINARY)"
 	strip -x "$(BINARY)"
 	cp Info.plist "$(APP)/Contents/Info.plist"
@@ -45,8 +56,9 @@ install: all
 login: install
 	"$(INSTALLED_APP)/Contents/MacOS/$(NAME)" --enable-login
 
-test: build/tests
+test: build/tests build/WorktreeTool
 	./build/tests
+	/usr/bin/python3 -B Tests/test_worktrees.py build/WorktreeTool
 
 build/tests: Tests/Tests.m $(SOURCES) $(HEADERS) Makefile
 	mkdir -p build

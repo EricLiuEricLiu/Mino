@@ -3,6 +3,7 @@
 #import "Readout.h"
 #import "MenuDrawing.h"
 #import "MenuSurface.h"
+#import "Worktrees.h"
 #import <SystemConfiguration/SystemConfiguration.h>
 
 static const CGFloat flyoutInset = 8;
@@ -111,7 +112,8 @@ typedef NS_ENUM(NSInteger, Kind) {
     ScreenUsage,
     Overview,
     Temperatures,
-    DiskActivity
+    DiskActivity,
+    WorktreeLink
 };
 @interface Card : NSObject
 @property Kind kind;
@@ -123,6 +125,51 @@ typedef NS_ENUM(NSInteger, Kind) {
 @property(copy) NSArray<NSArray *> *rows;
 @end
 @implementation Card
+@end
+
+@interface WorktreeLinkButton : NSButton
+@end
+
+@implementation WorktreeLinkButton {
+    NSTrackingArea *_tracking;
+    BOOL _inside;
+}
+- (BOOL)isFlipped { return YES; }
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_tracking)
+        [self removeTrackingArea:_tracking];
+    _tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingActiveAlways | NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect
+        owner:self userInfo:nil];
+    [self addTrackingArea:_tracking];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    _inside = YES;
+    self.needsDisplay = YES;
+}
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    _inside = NO;
+    self.needsDisplay = YES;
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    if (_inside || self.highlighted) {
+        [[menuInk() colorWithAlphaComponent:self.highlighted ? .18 : .10] setFill];
+        CGFloat radius = menuTheme() == ThemeTerminal ? 3 : 10;
+        [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:radius yRadius:radius] fill];
+    }
+    CGFloat w = NSWidth(self.bounds);
+    NSImage *branch = [NSImage imageWithSystemSymbolName:@"arrow.triangle.branch" accessibilityDescription:nil];
+    NSImageSymbolConfiguration *accent = [NSImageSymbolConfiguration configurationWithPaletteColors:@[tideColor(Disk)]];
+    drawMenuIcon([branch imageWithSymbolConfiguration:accent], NSMakeRect(8, 8, 16, 16));
+    label(self.title, NSMakeRect(31, 8, w - 135, 17), 12, menuInk(), NSTextAlignmentLeft);
+    label(WorktreeController.storageSummary, NSMakeRect(w - 108, 8, 78, 17), 12,
+          menuSecondaryLabel(), NSTextAlignmentRight);
+    drawMenuIcon(menuSymbol(@"arrow.up.right"), NSMakeRect(w - 21, 10, 11, 11));
+}
 @end
 
 @class FlyoutCanvas;
@@ -146,7 +193,7 @@ typedef NS_ENUM(NSInteger, Kind) {
     NSTrackingArea *_tracking;
     NSPopUpButton *_range;
     NSString *_hoverTarget;
-    NSButton *_disconnect;
+    NSButton *_disconnect, *_worktrees;
 }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
@@ -245,6 +292,7 @@ typedef NS_ENUM(NSInteger, Kind) {
     CGFloat y = flyoutInset, w = NSWidth(self.frame);
     BOOL chart = NO;
     _disconnect.hidden = YES;
+    _worktrees.hidden = YES;
     NSMutableArray *elements = [NSMutableArray array];
     NSView *section = self.sheet;
     for (Card *c in _cards) {
@@ -254,6 +302,22 @@ typedef NS_ENUM(NSInteger, Kind) {
                 [section addSubview:picker];
             picker.frame = NSMakeRect(w - 151, 12, 119, 24);
             [elements addObject:picker];
+        } else if (c.kind == WorktreeLink) {
+            if (!_worktrees) {
+                _worktrees = [[WorktreeLinkButton alloc] initWithFrame:NSZeroRect];
+                _worktrees.bordered = NO;
+                _worktrees.title = @"Git Worktrees";
+                _worktrees.accessibilityLabel = _worktrees.title;
+                _worktrees.target = NSApp.delegate;
+                _worktrees.action = @selector(showWorktrees:);
+                _worktrees.toolTip = @"Inspect linked Git worktrees and review cleanup";
+                [section addSubview:_worktrees];
+            }
+            _worktrees.frame = NSMakeRect(8, y - flyoutInset, w - 32, c.height);
+            _worktrees.hidden = NO;
+            [elements addObject:_worktrees];
+            y += c.height + 7;
+            continue;
         } else if (c.kind == Disconnect) {
             if (!_disconnect) {
                 _disconnect = [NSButton buttonWithTitle:@"Disconnect" target:self action:@selector(disconnect:)];
@@ -1114,6 +1178,7 @@ static void progressBar(NSRect frame, double fraction, NSColor *color) {
         }
         [self card:DiskActivity height:150].target = @"history/Disk Activity";
         [self processes:d.diskProcesses title:@"Processes" section:Disk];
+        [self card:WorktreeLink height:32];
     } else if ([_page hasPrefix:@"volume/"]) {
         _width = 220;
         for (MountedDisk *volume in d.networkDisks) {

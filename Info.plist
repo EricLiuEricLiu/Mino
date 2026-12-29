@@ -14,5 +14,9 @@
     <key>LSUIElement</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSDocumentsFolderUsageDescription</key><string>Find Git worktrees in Documents when you request a scan.</string>
+    <key>NSDesktopFolderUsageDescription</key><string>Find Git worktrees on the Desktop when you request a scan.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>Find Git worktrees in Downloads when you request a scan.</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>Inspect Git worktrees in folders you add to a scan.</string>
 </dict>
 </plist>
