@@ -58,7 +58,7 @@ NSString *batteryStatus(BatterySample battery) {
 }
 
 static NSDictionary *textStyle(CGFloat size) {
-    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:size weight:NSFontWeightRegular];
+    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:size weight:NSFontWeightRegular] ?: [NSFont systemFontOfSize:size];
     return @{ NSFontAttributeName : font, NSForegroundColorAttributeName : NSColor.textColor };
 }
 
@@ -89,6 +89,47 @@ static void drawArrow(CGFloat center, BOOL up) {
     [path stroke];
 }
 
+ReadoutOptions readoutPreset(ReadoutLayout layout) {
+    MetricStyle style = layout == ReadoutLabeledMeters ? NameAndBar :
+                        layout == ReadoutMeters ? BarAndNumber : NameAndNumber;
+    return (ReadoutOptions){.visible = ShowAll, .fullUnits = layout == ReadoutClassic,
+                            .grouping = layout == ReadoutPairs ? PairedMetrics : SeparateMetrics,
+                            .styles = {style, style, style}, .battery = TimeAndPercent};
+}
+
+static NSInteger option(id value, NSInteger maximum, NSInteger fallback) {
+    if (![value isKindOfClass:NSNumber.class])
+        return fallback;
+    NSInteger n = [value integerValue];
+    return n >= 0 && n <= maximum ? n : fallback;
+}
+
+ReadoutOptions loadReadoutOptions(NSUserDefaults *defaults) {
+    NSString *name = [defaults stringForKey:@"ReadoutLayout"];
+    NSUInteger preset = name ? [Readout.layoutNames indexOfObject:name] : NSNotFound;
+    ReadoutOptions result = readoutPreset(preset == NSNotFound ? ReadoutClassic : (ReadoutLayout)preset);
+    NSDictionary *saved = [defaults dictionaryForKey:@"MenuBar"];
+    if (!saved)
+        return result;
+    result.visible = option(saved[@"visible"], ShowAll, ShowAll);
+    result.fullUnits = option(saved[@"fullUnits"], 1, result.fullUnits);
+    result.grouping = option(saved[@"grouping"], PairedMetrics, result.grouping);
+    result.battery = option(saved[@"battery"], TimeOnly, result.battery);
+    NSArray *styles = saved[@"styles"];
+    if ([styles isKindOfClass:NSArray.class] && styles.count == 3)
+        for (NSUInteger i = 0; i < 3; i++)
+            result.styles[i] = option(styles[i], BarAndNumber, result.styles[i]);
+    return result;
+}
+
+void saveReadoutOptions(ReadoutOptions options, NSUserDefaults *defaults) {
+    [defaults setObject:@{
+        @"visible":@(options.visible), @"fullUnits":@(options.fullUnits),
+        @"grouping":@(options.grouping), @"battery":@(options.battery),
+        @"styles":@[@(options.styles[0]), @(options.styles[1]), @(options.styles[2])]
+    } forKey:@"MenuBar"];
+}
+
 @implementation Readout {
     NSArray<NSString *> *_fields;
     BOOL _charging;
@@ -111,10 +152,24 @@ static void drawArrow(CGFloat center, BOOL up) {
 }
 
 - (NSString *)accessibilityLabel {
-    return [NSString
-        stringWithFormat:@"Upload %@, download %@, CPU %@, GPU %@, memory %@, battery %@%@, power time %@",
-                         _fields[0], _fields[1], _fields[2], _fields[3], _fields[4], _fields[6],
-                         _charging ? @", charging" : @"", _fields[5]];
+    return [self labelForOptions:readoutPreset(ReadoutClassic)];
+}
+
+- (NSString *)labelForOptions:(ReadoutOptions)options {
+    NSMutableArray *parts = [NSMutableArray arrayWithCapacity:6];
+    if (options.visible & ShowNetwork)
+        [parts addObject:[NSString stringWithFormat:@"Upload %@, download %@", _fields[0], _fields[1]]];
+    NSArray *names = @[@"CPU", @"GPU", @"memory"];
+    for (NSUInteger i = 0; i < 3; i++)
+        if (options.visible & (ShowCPU << i))
+            [parts addObject:[NSString stringWithFormat:@"%@ %@", names[i], _fields[2 + i]]];
+    if (options.visible & ShowBattery) {
+        if (options.battery != TimeOnly)
+            [parts addObject:[NSString stringWithFormat:@"battery %@%@", _fields[6], _charging ? @", charging" : @""]];
+        if (options.battery != PercentOnly)
+            [parts addObject:[NSString stringWithFormat:@"power time %@", _fields[5]]];
+    }
+    return parts.count ? [parts componentsJoinedByString:@", "] : @"Mino";
 }
 
 + (NSArray<NSString *> *)layoutNames {
@@ -156,117 +211,148 @@ static const CGFloat boltWidth = 6;
     return [_fields[6] sizeWithAttributes:style].width + (_charging ? boltWidth : 0);
 }
 
-- (void)drawChargeAt:(CGFloat)x style:(NSDictionary *)style {
+- (void)drawChargeAt:(CGFloat)x style:(NSDictionary *)style baseline:(CGFloat)y {
     if (_charging) {
         NSImage *bolt = [NSImage imageWithSystemSymbolName:@"bolt.fill" accessibilityDescription:nil];
         NSImageSymbolConfiguration *tint =
             [NSImageSymbolConfiguration configurationWithPaletteColors:@[ NSColor.textColor ]];
-        drawMenuIcon([bolt imageWithSymbolConfiguration:tint], NSMakeRect(x, .5, boltWidth, 10));
+        drawMenuIcon([bolt imageWithSymbolConfiguration:tint], NSMakeRect(x, y - 1.5, boltWidth, 10));
         x += boltWidth;
     }
-    drawText(_fields[6], style, x, 2, NO);
+    drawText(_fields[6], style, x, y, NO);
 }
 
 - (NSImage *)imageForLayout:(ReadoutLayout)layout {
-    if (layout < ReadoutCompact || layout > ReadoutLabeledMeters)
-        return self.image;
-    NSArray *f = _fields;
-    NSArray *rates = @[shortRate(f[0]), shortRate(f[1])];
-    NSDictionary *small = textStyle(9), *label = textStyle(8), *value = textStyle(10);
-    CGFloat edge = MAX(32, 8 + ceil(MAX([rates[0] sizeWithAttributes:small].width,
-                                        [rates[1] sizeWithAttributes:small].width)));
-    CGFloat start = edge + 6;
-    BOOL pairs = layout == ReadoutPairs;
-    BOOL labeled = layout == ReadoutLabeledMeters;
-    NSMutableArray<NSString *> *numbers = [NSMutableArray array];
-    CGFloat number = ceil([@"99%" sizeWithAttributes:small].width);
-    CGFloat pitch = labeled ? 24 : layout == ReadoutMeters ? 21 : 25;
-    for (NSUInteger i = 2; i <= 4; i++) {
-        NSString *reading = f[i];
-        if (layout == ReadoutMeters)
-            reading = [reading stringByReplacingOccurrencesOfString:@"%" withString:@""];
-        [numbers addObject:reading];
-        number = MAX(number, ceil([f[i] sizeWithAttributes:small].width));
-        if (!labeled)
-            pitch = MAX(pitch, ceil([reading sizeWithAttributes:value].width) + 4);
-    }
-    CGFloat time = MAX(20, ceil([f[5] sizeWithAttributes:small].width));
-    CGFloat chargeWidth = [self chargeWidth:small];
-    CGFloat charge = MAX(labeled ? 24 : number, ceil(chargeWidth));
-    CGFloat power = start + pitch * 3;
-    CGFloat end = pairs ? start + 21 + number + 6 + time + 3 + charge : power + MAX(charge, time);
-    NSImage *image = [NSImage imageWithSize:NSMakeSize(end, 22) flipped:NO drawingHandler:^BOOL(NSRect rect) {
-        (void)rect;
-        CGContextSetTextMatrix(NSGraphicsContext.currentContext.CGContext, CGAffineTransformIdentity);
-        drawRates(rates, small);
-        if (pairs) {
-            CGFloat first = start + 21 + number;
-            drawText(@"CPU", label, start, 13.5, NO);
-            drawText(@"GPU", label, start, 2.5, NO);
-            drawText(f[2], small, first, 13, YES);
-            drawText(f[3], small, first, 2, YES);
-            drawText(@"MEM", label, first + 6, 13.5, NO);
-            drawText(f[5], small, first + 6, 2, NO);
-            drawText(f[4], small, end, 13, YES);
-        } else {
-            NSArray *names = @[@"CPU", @"GPU", @"MEM"];
-            for (NSUInteger i = 0; i < names.count; i++) {
-                CGFloat middle = start + pitch * (i + .5) - 2;
-                if (layout == ReadoutMeters)
-                    meter(f[i + 2], NSMakeRect(middle - 8, 15, 16, 3));
-                else
-                    drawText(names[i], label, middle - [names[i] sizeWithAttributes:label].width / 2, 13.5, NO);
-                if (labeled && [f[i + 2] hasSuffix:@"%"])
-                    meter(f[i + 2], NSMakeRect(middle - 9, 4, 18, 4));
-                else
-                    drawText(numbers[i], value, middle - [numbers[i] sizeWithAttributes:value].width / 2, 2, NO);
-            }
-            drawText(f[5], small, end, 13, YES);
-        }
-        [self drawChargeAt:end - chargeWidth style:small];
-        return YES;
-    }];
-    image.template = NO;
-    return image;
+    return [self imageForOptions:readoutPreset(layout)];
 }
 
 - (NSImage *)image {
-    static NSDictionary *small, *label, *value;
+    return [self imageForLayout:ReadoutClassic];
+}
+
+static CGFloat widthOf(NSString *value, NSDictionary *style) {
+    return ceil([value sizeWithAttributes:style].width);
+}
+
+static void centered(NSString *value, NSDictionary *style, CGFloat middle, CGFloat baseline) {
+    drawText(value, style, middle - [value sizeWithAttributes:style].width / 2, baseline, NO);
+}
+
+// Use the same layout pass for the live menu bar and the Settings preview.
+// Hidden columns contribute neither width nor padding.
+- (NSImage *)imageForOptions:(ReadoutOptions)o {
+    if (!o.visible)
+        return minoMark(NSColor.textColor);
+    static NSDictionary *small, *label, *number, *large, *initial;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         small = textStyle(9);
         label = textStyle(8);
-        value = textStyle(11);
+        number = textStyle(10);
+        large = textStyle(11);
+        initial = @{NSFontAttributeName:[NSFont systemFontOfSize:7 weight:NSFontWeightSemibold],
+                    NSForegroundColorAttributeName:NSColor.textColor};
     });
-    NSArray<NSString *> *f = _fields;
-    // Only widen a column if its actual content would collide with the next one.
-    CGFloat rateWidth = MAX([f[0] sizeWithAttributes:small].width, [f[1] sizeWithAttributes:small].width);
-    CGFloat rateEnd = MAX(52.5, 9 + ceil(rateWidth));
-    CGFloat cpu = rateEnd + 5.5;
-    CGFloat gpu = cpu + MAX(30, ceil([f[2] sizeWithAttributes:value].width) + 3);
-    CGFloat mem = gpu + MAX(30, ceil([f[3] sizeWithAttributes:value].width) + 3);
-    CGFloat power = mem + MAX(30, ceil([f[4] sizeWithAttributes:value].width) + 3);
-    CGFloat powerWidth = MAX([f[5] sizeWithAttributes:small].width, [self chargeWidth:small]);
-    NSSize size = NSMakeSize(power + MAX(21, ceil(powerWidth)), 22);
-    NSImage *image = [NSImage imageWithSize:size
-                                    flipped:NO
-                             drawingHandler:^BOOL(NSRect rect) {
-                                 (void)rect;
-                                 CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
-                                 CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
-                                 drawRates(f, small);
-                                 drawText(@"CPU", label, cpu, 13.5, NO);
-                                 drawText(@"GPU", label, gpu, 13.5, NO);
-                                 drawText(@"MEM", label, mem, 13.5, NO);
-                                 drawText(f[2], value, cpu, 2, NO);
-                                 drawText(f[3], value, gpu, 2, NO);
-                                 drawText(f[4], value, mem, 2, NO);
-                                 drawText(f[5], small, power, 13, NO);
-                                 [self drawChargeAt:power style:small];
-                                 return YES;
-                             }];
-    // The menu bar already dims inactive displays. Template rendering dims these glyphs again.
-    image.template = NO;
-    return image;
+
+    NSArray *f = _fields;
+    NSArray *rates = o.fullUnits ? f : @[shortRate(f[0]), shortRate(f[1])];
+    NSArray *names = @[@"CPU", @"GPU", @"MEM"];
+    CGFloat cursor = 0;
+    if (o.visible & ShowNetwork)
+        cursor = MAX(o.fullUnits ? 52 : 32, 8 + MAX(widthOf(rates[0], small), widthOf(rates[1], small)));
+
+    NSMutableArray<NSNumber *> *active = [NSMutableArray arrayWithCapacity:3];
+    for (NSUInteger i = 0; i < 3; i++)
+        if (o.visible & (ShowCPU << i))
+            [active addObject:@(i)];
+    if (cursor && active.count)
+        cursor += 6;
+    CGFloat start = cursor;
+    NSDictionary *value = o.fullUnits ? large : number;
+    CGFloat pairWidth = 21 + widthOf(@"99%", small);
+    NSMutableArray *centers = [NSMutableArray arrayWithCapacity:3];
+    for (NSNumber *key in active) {
+        NSUInteger i = key.unsignedIntegerValue;
+        if (o.grouping == PairedMetrics)
+            pairWidth = MAX(pairWidth, 21 + widthOf(f[i + 2], small));
+        if (o.grouping != SeparateMetrics)
+            continue;
+        CGFloat width = 20;
+        if (o.styles[i] == NameAndNumber)
+            width = MAX(o.fullUnits ? 26 : 21, widthOf(f[i + 2], value));
+        else if (o.styles[i] == BarAndNumber)
+            width = MAX(17, widthOf([f[i + 2] stringByReplacingOccurrencesOfString:@"%" withString:@""], value));
+        [centers addObject:@(cursor + width / 2)];
+        cursor += width + 4;
+    }
+    if (active.count) {
+        if (o.grouping == CombinedMetrics)
+            cursor += 38;
+        else if (o.grouping == PairedMetrics)
+            cursor += ((active.count + 1) / 2) * (pairWidth + 6) - 6;
+        else
+            cursor -= 4;
+    }
+
+    BOOL pairedPower = o.grouping == PairedMetrics && active.count % 2 && o.battery == TimeAndPercent;
+    BOOL single = o.battery != TimeAndPercent;
+    NSDictionary *powerStyle = single ? large : small;
+    CGFloat timeWidth = widthOf(f[5], powerStyle);
+    CGFloat chargeWidth = [self chargeWidth:powerStyle];
+    if (o.visible & ShowBattery) {
+        if (pairedPower)
+            cursor += MAX(0, timeWidth + ceil(chargeWidth) + 3 - pairWidth);
+        else {
+            if (cursor)
+                cursor += 5;
+            cursor += o.battery == TimeOnly ? timeWidth : o.battery == PercentOnly ? ceil(chargeWidth) :
+                      MAX(24, MAX(ceil(chargeWidth), timeWidth));
+        }
+    }
+    return [NSImage imageWithSize:NSMakeSize(cursor, 22) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        CGContextSetTextMatrix(NSGraphicsContext.currentContext.CGContext, CGAffineTransformIdentity);
+        if (o.visible & ShowNetwork)
+            drawRates(rates, small);
+        for (NSUInteger row = 0; row < active.count; row++) {
+            NSUInteger i = active[row].unsignedIntegerValue;
+            NSString *name = names[i], *percent = f[i + 2];
+            if (o.grouping == CombinedMetrics) {
+                CGFloat y = 11 + ((active.count - 1) * .5 - row) * 7;
+                centered([name substringToIndex:1], initial, start + 3.5, y - 2.5);
+                if ([percent hasSuffix:@"%"])
+                    meter(percent, NSMakeRect(start + 9, y - 1.5, 29, 3));
+                else
+                    centered(@"—", initial, start + 23.5, y - 2.5);
+            } else if (o.grouping == PairedMetrics) {
+                CGFloat x = start + (row / 2) * (pairWidth + 6);
+                CGFloat y = row % 2 ? 2 : (row + 1 == active.count && !(pairedPower && (o.visible & ShowBattery))) ? 7.5 : 13;
+                drawText(name, label, x, y + .5, NO);
+                drawText(percent, small, x + pairWidth, y, YES);
+            } else {
+                CGFloat mid = [centers[row] doubleValue];
+                if (o.styles[i] == BarAndNumber)
+                    meter(percent, NSMakeRect(mid - 8, 15, 16, 3));
+                else
+                    centered(name, label, mid, 13.5);
+                if (o.styles[i] == NameAndBar && [percent hasSuffix:@"%"])
+                    meter(percent, NSMakeRect(mid - 9, 4, 18, 4));
+                else {
+                    NSString *reading = o.styles[i] == BarAndNumber ?
+                        [percent stringByReplacingOccurrencesOfString:@"%" withString:@""] : percent;
+                    centered(reading, value, mid, 2);
+                }
+            }
+        }
+        if (o.visible & ShowBattery) {
+            CGFloat end = NSWidth(rect);
+            if (pairedPower)
+                drawText(f[5], small, end - MAX(pairWidth, timeWidth + ceil(chargeWidth) + 3), 2, NO);
+            else if (o.battery != PercentOnly)
+                drawText(f[5], powerStyle, end, single ? 7 : 13, YES);
+            if (o.battery != TimeOnly)
+                [self drawChargeAt:end - chargeWidth style:powerStyle baseline:single ? 7 : 2];
+        }
+        return YES;
+    }];
 }
 @end

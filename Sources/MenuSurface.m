@@ -6,11 +6,16 @@ NSString *menuAppName(void) {
     return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleName"] ?: NSProcessInfo.processInfo.processName;
 }
 
+static NSMenu *toolsMenu(id target);
+
 NSMenu *menuAppCommands(void) {
     NSMenu *menu = [NSMenu new];
-    NSMenuItem *settings = [menu addItemWithTitle:@"Settings" action:nil keyEquivalent:@""];
-    settings.image = [NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:nil];
-    settings.submenu = themeSettingsMenu(NSApp.delegate);
+    NSMenuItem *tools = [menu addItemWithTitle:@"Tools" action:nil keyEquivalent:@""];
+    setMenuPreview(tools, [NSImage imageWithSystemSymbolName:@"briefcase" accessibilityDescription:nil]);
+    tools.submenu = toolsMenu(NSApp.delegate);
+    NSMenuItem *settings = [menu addItemWithTitle:@"Settings…" action:@selector(showSettings:) keyEquivalent:@","];
+    settings.target = NSApp.delegate;
+    setMenuPreview(settings, [NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:nil]);
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:[@"Quit " stringByAppendingString:menuAppName()]
                     action:@selector(terminate:)
@@ -29,8 +34,8 @@ static void addShortcut(NSMenu *menu, id target, NSString *name, NSURL *url, NSI
     setMenuPreview(item, icon);
 }
 
-NSMenu *menuToolbox(id target) {
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Toolbox"];
+static NSMenu *toolsMenu(id target) {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Tools"];
     NSURL *folder = [NSURL fileURLWithPath:@"/System/Applications/Utilities" isDirectory:YES];
     for (NSString *name in @[ @"Activity Monitor", @"Console", @"Terminal", @"Disk Utility", @"System Information" ]) {
         NSURL *url = [folder URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"app"]];
@@ -44,10 +49,6 @@ NSMenu *menuToolbox(id target) {
     addShortcut(menu, target, @"Battery Settings",
                 [NSURL URLWithString:@"x-apple.systempreferences:com.apple.Battery-Settings.extension"],
                 [NSImage imageWithSystemSymbolName:@"battery.100" accessibilityDescription:nil]);
-    [menu addItem:NSMenuItem.separatorItem];
-    NSMenuItem *app = [menu addItemWithTitle:menuAppName() action:nil keyEquivalent:@""];
-    setMenuPreview(app, [NSImage imageWithSystemSymbolName:@"chart.bar.xaxis" accessibilityDescription:nil]);
-    app.submenu = menuAppCommands();
     return menu;
 }
 

@@ -1,4 +1,5 @@
 #import "Readout.h"
+#import "Settings.h"
 #import "BatteryAlert.h"
 #import "Dashboard.h"
 #import "TideGraph.h"
@@ -44,6 +45,51 @@ static int checkReadoutInk(NSImage *image, NSAppearanceName appearance, CGFloat 
             }
         }
     CHECK(strokes > 50);
+    return 0;
+}
+
+static int checkMenuBarOptions(Readout *readout) {
+    NSString *suite = [@"local.statsmenu.tests." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    [defaults setObject:@"Labeled Meters" forKey:@"ReadoutLayout"];
+    ReadoutOptions o = loadReadoutOptions(defaults);
+    CHECK(o.visible == ShowAll && o.grouping == SeparateMetrics && !o.fullUnits && o.styles[2] == NameAndBar);
+    CGFloat separate = [readout imageForOptions:o].size.width;
+    o.grouping = CombinedMetrics;
+    CGFloat combined = [readout imageForOptions:o].size.width;
+    CHECK(combined < separate);
+    o.visible = ShowCPU | ShowMemory;
+    CHECK([[readout labelForOptions:o] isEqual:@"CPU 17%, memory 33%"]);
+    CHECK([readout imageForOptions:o].size.width < combined);
+    o.styles[1] = NameAndNumber;
+    o.battery = PercentOnly;
+    saveReadoutOptions(o, defaults);
+    ReadoutOptions saved = loadReadoutOptions(defaults);
+    CHECK(saved.visible == o.visible && saved.grouping == CombinedMetrics && saved.battery == PercentOnly);
+    CHECK(saved.styles[0] == NameAndBar && saved.styles[1] == NameAndNumber && saved.styles[2] == NameAndBar);
+    [defaults setObject:@{@"visible":@999, @"styles":@[@"?", @-1, @999]} forKey:@"MenuBar"];
+    CHECK(loadReadoutOptions(defaults).visible == ShowAll && loadReadoutOptions(defaults).styles[1] == NameAndBar);
+    [defaults removePersistentDomainForName:suite];
+
+    for (MetricGrouping group = SeparateMetrics; group <= PairedMetrics; group++) {
+        o.grouping = group;
+        for (NSUInteger mask = 0; mask <= ShowAll; mask++) {
+            for (BatteryStyle power = TimeAndPercent; power <= TimeOnly; power++) {
+                @autoreleasepool {
+                    o.visible = mask;
+                    o.battery = power;
+                    NSString *label = [readout labelForOptions:o];
+                    CHECK([label containsString:@"GPU"] == !!(mask & ShowGPU));
+                    CHECK([label containsString:@"Upload"] == !!(mask & ShowNetwork));
+                    CHECK([label containsString:@"battery"] == ((mask & ShowBattery) && power != TimeOnly));
+                    CHECK([label containsString:@"power time"] == ((mask & ShowBattery) && power != PercentOnly));
+                    NSImage *image = [readout imageForOptions:o];
+                    CHECK(image.size.width > 0 && image.TIFFRepresentation.length);
+                    CHECK(mask ? image.size.height == 22 : [label isEqual:@"Mino"]);
+                }
+            }
+        }
+    }
     return 0;
 }
 
@@ -422,6 +468,60 @@ static int checkVolumeSampling(void) {
     return 0;
 }
 
+static int checkSettings(Readout *readout) {
+    SettingsController *controller = [[SettingsController alloc] initWithOptions:readoutPreset(ReadoutLabeledMeters)];
+    NSWindow *window = controller.window;
+    CHECK(window && [window.title isEqual:@"Mino Settings"]);
+    __block NSUInteger changes = 0;
+    controller.onChange = ^(ReadoutOptions options, MenuTheme theme) {
+        (void)options;
+        (void)theme;
+        changes++;
+    };
+    [controller updatePreview:readout];
+    NSView *content = window.contentView;
+    NSSegmentedControl *layout = (id)firstSubviewOfClass(content, NSSegmentedControl.class);
+    NSPopUpButton *formats = nil, *presets = nil;
+    NSSwitch *toggle = nil;
+    NSInteger themes = 0;
+    for (NSView *item in content.subviews) {
+        if ([item isKindOfClass:NSPopUpButton.class]) {
+            NSPopUpButton *popup = (id)item;
+            if (popup.pullsDown)
+                presets = popup;
+            else if (popup.tag == 2)
+                formats = popup;
+        } else if ([item isKindOfClass:NSSwitch.class] && item.tag == 2) {
+            toggle = (id)item;
+        } else if ([item isKindOfClass:NSButton.class] && [menuThemeNames() containsObject:[(NSButton *)item title]]) {
+            [(NSButton *)item performClick:nil];
+            CHECK(menuTheme() == item.tag);
+            themes++;
+        }
+    }
+    CHECK(themes == 4 && changes == 4 && presets.numberOfItems == 6 && layout.segmentCount == 3);
+    CHECK(toggle.state == NSControlStateValueOn && formats.indexOfSelectedItem == NameAndBar);
+    [formats selectItemAtIndex:NameAndNumber];
+    [formats sendAction:formats.action to:formats.target];
+    layout.selectedSegment = CombinedMetrics;
+    [layout sendAction:layout.action to:layout.target];
+    CHECK(formats.hidden && controller.options.grouping == CombinedMetrics);
+    toggle.state = NSControlStateValueOff;
+    [toggle sendAction:toggle.action to:toggle.target];
+    CHECK(!(controller.options.visible & ShowGPU));
+    layout.selectedSegment = SeparateMetrics;
+    [layout sendAction:layout.action to:layout.target];
+    CHECK(!formats.hidden && !formats.enabled && formats.indexOfSelectedItem == NameAndNumber);
+    CHECK(controller.options.styles[0] == NameAndBar && controller.options.styles[1] == NameAndNumber);
+    [presets selectItemAtIndex:ReadoutPairs + 1];
+    [presets sendAction:presets.action to:presets.target];
+    CHECK(controller.options.visible == ShowAll && controller.options.grouping == PairedMetrics);
+    CHECK(toggle.state == NSControlStateValueOn && changes == 9);
+    [controller close];
+    setMenuTheme(ThemeTide);
+    return 0;
+}
+
 static int checkFlyouts(SystemSample sample, BatterySample battery) {
     Dashboard *dashboard = [Dashboard new];
     dashboard.archive = [History new];
@@ -499,33 +599,27 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
     }
     NSArray *ids = @[@(CPU), @(GPU), @(Memory), @(Network), @(Battery), @(Disk), @(Sensors)];
     NSArray *children = canvas.accessibilityChildren;
-    CHECK(children.count == ids.count + 3);
+    CHECK(children.count == ids.count + 1);
     CHECK(NSHeight(canvas.bounds) <= 410);
     CHECK(firstSubviewOfClass(canvas, NSSegmentedControl.class) == nil);
-    CHECK([[children[ids.count + 1] accessibilityLabel] isEqual:menuAppName()]);
-    NSButton *tools = children[ids.count];
-    CHECK([tools.accessibilityLabel isEqual:@"Toolbox"] && tools.action == @selector(showToolbox:));
-    CHECK(tools.image && NSMidX(tools.frame) < NSWidth(canvas.sheet.bounds) / 4);
+    NSButton *logo = children.lastObject;
+    CHECK([logo.accessibilityLabel isEqual:menuAppName()] && logo.action == @selector(showAppMenu:));
+    CHECK(logo.image && NSMidX(logo.frame) == NSWidth(canvas.sheet.bounds) / 2);
     if (menuTheme() == ThemeTerminal)
         CHECK(menuCornerRadius() == 3);
-    NSButton *gear = children.lastObject;
-    CHECK([gear.accessibilityLabel isEqual:@"Settings"] && gear.action == @selector(showSettings:));
     [parent.contentView layoutSubtreeIfNeeded];
-    NSPoint center = [gear convertPoint:NSMakePoint(NSMidX(gear.bounds), NSMidY(gear.bounds))
+    NSPoint center = [logo convertPoint:NSMakePoint(NSMidX(logo.bounds), NSMidY(logo.bounds))
                                 toView:canvas.superview];
     NSView *hit = [canvas hitTest:center];
-    CHECK(hit == gear || [hit isDescendantOf:gear]);
-    center = [tools convertPoint:NSMakePoint(NSMidX(tools.bounds), NSMidY(tools.bounds))
-                          toView:canvas.superview];
-    hit = [canvas hitTest:center];
-    CHECK(hit == tools || [hit isDescendantOf:tools]);
-    NSMenu *toolbox = menuToolbox(canvas);
+    CHECK(hit == logo || [hit isDescendantOf:logo]);
+    NSMenu *commands = menuAppCommands();
+    NSMenu *toolbox = [commands itemWithTitle:@"Tools"].submenu;
     NSArray *utilities = @[ @"Activity Monitor", @"Console", @"Terminal", @"Disk Utility", @"System Information" ];
     NSArray *shortcuts = [utilities arrayByAddingObjectsFromArray:@[ @"Network Settings", @"Battery Settings" ]];
-    CHECK(toolbox.numberOfItems == (NSInteger)shortcuts.count + 3);
+    CHECK(toolbox.numberOfItems == (NSInteger)shortcuts.count + 1);
     for (NSString *name in shortcuts) {
         NSMenuItem *item = [toolbox itemWithTitle:name];
-        CHECK(item.image && item.target == canvas && item.action == @selector(openShortcut:));
+        CHECK(item.image && item.target == NSApp.delegate && item.action == @selector(openShortcut:));
         NSURL *url = item.representedObject;
         if ([utilities containsObject:name])
             CHECK(url.isFileURL && [url.lastPathComponent.stringByDeletingPathExtension isEqual:name]);
@@ -533,20 +627,14 @@ static int checkFlyouts(SystemSample sample, BatterySample battery) {
             CHECK([url.scheme isEqual:@"x-apple.systempreferences"] &&
                   [url.absoluteString containsString:[name stringByReplacingOccurrencesOfString:@" " withString:@"-"]]);
     }
-    NSMenuItem *app = [toolbox itemWithTitle:menuAppName()];
-    CHECK(app.image && [app.submenu itemWithTitle:@"Settings"].submenu);
+    CHECK(![toolbox itemWithTitle:menuAppName()]);
+    NSMenuItem *settings = [commands itemWithTitle:@"Settings…"];
+    CHECK(commands.numberOfItems == 4 && settings.image && !settings.submenu);
+    CHECK(settings.action == @selector(showSettings:) && settings.target == NSApp.delegate);
     NSSegmentedControl *period = nil;
     NSRect top = NSInsetRect(canvas.visibleRect, 8, 8);
     NSDictionary *controls = [NSDictionary dictionaryWithObjects:[children subarrayWithRange:NSMakeRange(0, ids.count)]
                                                         forKeys:ids];
-    NSMenu *commands = menuAppCommands();
-    NSMenu *settings = [commands itemWithTitle:@"Settings"].submenu;
-    CHECK(settings.numberOfItems == 5);
-    for (NSInteger i = 0; i < (NSInteger)menuThemeNames().count; i++) {
-        NSMenuItem *option = [settings itemAtIndex:i + 1];
-        CHECK(option.tag == i && option.image && menuThemeNamed(option.title) == i);
-        CHECK((option.state == NSControlStateValueOn) == (menuTheme() == i));
-    }
     NSMenuItem *quit = commands.itemArray.lastObject;
     CHECK([quit.title isEqual:[@"Quit " stringByAppendingString:menuAppName()]]);
     CHECK(quit.action == @selector(terminate:) && [quit.keyEquivalent isEqual:@"q"]);
@@ -707,6 +795,9 @@ int main(void) {
             CHECK(checkReadoutInk(option, NSAppearanceNameDarkAqua, 1) == 0);
         }
 
+        CHECK(checkMenuBarOptions(readout) == 0);
+        CHECK(checkSettings(readout) == 0);
+
         BatterySample plugged = battery;
         plugged.externalPower = YES;
         Readout *paused = [[Readout alloc] initWithSystem:sample battery:plugged];
@@ -777,7 +868,7 @@ int main(void) {
             CHECK(checkFlyouts(second, battery) == 0);
         }
         setMenuTheme(ThemeTide);
-        NSLog(@"Passed readout, sampling, sleep reset, history, storage, battery, network, and flyout checks.");
+        NSLog(@"Passed settings, readout, sampling, sleep reset, history, storage, battery, network, and flyout checks.");
     }
     return 0;
 }

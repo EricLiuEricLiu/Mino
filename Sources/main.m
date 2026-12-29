@@ -2,6 +2,7 @@
 #import <IOKit/ps/IOPowerSources.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import "Dashboard.h"
+#import "Settings.h"
 #import "MenuSurface.h"
 #import "MenuTheme.h"
 #import "BatteryAlert.h"
@@ -24,7 +25,8 @@ static NSURL *powerLogURL(void) {
     BatterySample _lastVisiblePower;
     BatteryAlertPanel *_alertPanel;
     NSArray *_lastFields;
-    ReadoutLayout _layout;
+    ReadoutOptions _options;
+    SettingsController *_settings;
     NSTimer *_timer;
     CFRunLoopSourceRef _powerSource;
     BOOL _displaySleeping;
@@ -56,9 +58,7 @@ static NSURL *powerLogURL(void) {
     _sampler = [Sampler new];
     _lastVisiblePower.percent = -1;
     setMenuTheme(menuThemeNamed([NSUserDefaults.standardUserDefaults stringForKey:@"MenuTheme"]));
-    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:@"ReadoutLayout"];
-    NSUInteger layout = saved ? [Readout.layoutNames indexOfObject:saved] : NSNotFound;
-    _layout = layout == NSNotFound ? ReadoutClassic : (ReadoutLayout)layout;
+    _options = loadReadoutOptions(NSUserDefaults.standardUserDefaults);
     NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
                                                           inDomains:NSUserDomainMask]
                          .firstObject;
@@ -321,48 +321,45 @@ static BOOL needsSectionSample(Section s) {
     _panel = nil;
 }
 
-- (void)selectTheme:(NSMenuItem *)item {
-    if (item.tag < 0 || item.tag >= (NSInteger)menuThemeNames().count)
-        return;
-    setMenuTheme(item.tag);
-    [NSUserDefaults.standardUserDefaults setObject:menuThemeNames()[item.tag] forKey:@"MenuTheme"];
-    if (_panel.visible) {
-        [_dashboard reloadTheme];
-        [self updateDashboard];
-    } else {
-        [self openDashboard];
-    }
+- (void)openShortcut:(NSMenuItem *)item {
+    if ([NSWorkspace.sharedWorkspace openURL:item.representedObject])
+        [_panel close];
 }
 
-- (void)selectReadout:(NSMenuItem *)item {
-    if (item.tag < 0 || item.tag >= (NSInteger)Readout.layoutNames.count)
-        return;
-    _layout = item.tag;
-    [NSUserDefaults.standardUserDefaults setObject:Readout.layoutNames[_layout] forKey:@"ReadoutLayout"];
-    _lastFields = nil;
-    [self render];
-}
-
-- (NSMenu *)readoutMenu {
-    NSMenu *menu = menuAppCommands();
-    Readout *readout = [[Readout alloc] initWithSystem:_system battery:_battery];
-    [menu insertItem:NSMenuItem.separatorItem atIndex:0];
-    for (NSUInteger i = 0; i < Readout.layoutNames.count; i++) {
-        NSMenuItem *item = [menu insertItemWithTitle:Readout.layoutNames[i]
-                                              action:@selector(selectReadout:) keyEquivalent:@"" atIndex:i];
-        item.target = self;
-        item.tag = i;
-        item.state = _layout == (ReadoutLayout)i ? NSControlStateValueOn : NSControlStateValueOff;
-        setMenuPreview(item, [readout imageForLayout:i]);
+- (void)showSettings:(id)sender {
+    [_panel close];
+    if (!_settings) {
+        _settings = [[SettingsController alloc] initWithOptions:_options];
+        __weak AppDelegate *owner = self;
+        _settings.onChange = ^(ReadoutOptions options, MenuTheme theme) {
+            AppDelegate *app = owner;
+            if (!app)
+                return;
+            app->_options = options;
+            NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+            saveReadoutOptions(options, defaults);
+            [defaults setObject:menuThemeNames()[theme] forKey:@"MenuTheme"];
+            app->_lastFields = nil;
+            [app render];
+            if (app->_panel.visible) {
+                [app->_dashboard reloadTheme];
+                [app updateDashboard];
+            }
+        };
     }
-    return menu;
+    if (@available(macOS 14, *))
+        [NSApp activate];
+    else
+        [NSApp activateIgnoringOtherApps:YES];
+    [_settings showWindow:sender];
+    [_settings updatePreview:[[Readout alloc] initWithSystem:_system battery:_battery]];
 }
 
 - (void)statusClick:(id)sender {
     NSEvent *event = NSApp.currentEvent;
     if (event.type == NSEventTypeRightMouseUp || (event.modifierFlags & NSEventModifierFlagControl)) {
         [_panel close];
-        [[self readoutMenu] popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -2) inView:sender];
+        [menuAppCommands() popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -2) inView:sender];
     } else if (_panel.visible) {
         [_panel close];
     } else {
@@ -382,11 +379,13 @@ static BOOL needsSectionSample(Section s) {
     if ([readout.fields isEqual:_lastFields])
         return;
     _lastFields = readout.fields;
-    NSImage *image = [readout imageForLayout:_layout];
+    NSImage *image = [readout imageForOptions:_options];
+    if (_settings.window.visible)
+        [_settings updatePreview:readout];
     if (_item.length != image.size.width + 5)
         _item.length = image.size.width + 5;
     _item.button.image = image;
-    [_item.button setAccessibilityLabel:readout.accessibilityLabel];
+    [_item.button setAccessibilityLabel:[readout labelForOptions:_options]];
 }
 
 - (void)samplePower {

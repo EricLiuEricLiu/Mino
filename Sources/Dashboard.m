@@ -175,59 +175,11 @@ static NSString *rowName(Section section) {
     }
 }
 
-static NSImage *toolboxIcon(void) {
-    NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 16) flipped:YES drawingHandler:^BOOL(NSRect rect) {
-        (void)rect;
-        [NSColor.blackColor setStroke];
-        NSBezierPath *casePath = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(1, 4, 16, 11)
-                                                                 xRadius:2 yRadius:2];
-        casePath.lineWidth = 1.3;
-        casePath.lineJoinStyle = NSLineJoinStyleRound;
-        [casePath moveToPoint:NSMakePoint(6, 4)];
-        [casePath lineToPoint:NSMakePoint(6, 1.5)];
-        [casePath lineToPoint:NSMakePoint(12, 1.5)];
-        [casePath lineToPoint:NSMakePoint(12, 4)];
-        [casePath moveToPoint:NSMakePoint(1, 8.5)];
-        [casePath lineToPoint:NSMakePoint(17, 8.5)];
-        for (CGFloat x = 5; x <= 13; x += 8) {
-            [casePath moveToPoint:NSMakePoint(x, 7)];
-            [casePath lineToPoint:NSMakePoint(x, 11)];
-        }
-        [casePath stroke];
-        return YES;
-    }];
-    image.template = YES;
-    return image;
-}
-
-static NSImage *minoMark(void) {
-    return [NSImage imageWithSize:NSMakeSize(20, 16) flipped:YES drawingHandler:^BOOL(NSRect rect) {
-        (void)rect;
-        NSBezierPath *path = [NSBezierPath bezierPath];
-        [path moveToPoint:NSMakePoint(2, 12)];
-        [path lineToPoint:NSMakePoint(6, 4)];
-        [path curveToPoint:NSMakePoint(8.4, 4.3) controlPoint1:NSMakePoint(6.6, 2.7)
-             controlPoint2:NSMakePoint(8.2, 3)];
-        [path lineToPoint:NSMakePoint(9.7, 11.5)];
-        [path curveToPoint:NSMakePoint(12.1, 11.6) controlPoint1:NSMakePoint(10, 13)
-             controlPoint2:NSMakePoint(11.5, 13)];
-        [path lineToPoint:NSMakePoint(15.4, 4)];
-        [path curveToPoint:NSMakePoint(17.6, 4.3) controlPoint1:NSMakePoint(16, 2.7)
-             controlPoint2:NSMakePoint(17.5, 2.9)];
-        [path lineToPoint:NSMakePoint(18, 12)];
-        path.lineCapStyle = NSLineCapStyleRound;
-        path.lineWidth = 2.2;
-        [[menuInk() colorWithAlphaComponent:.72] setStroke];
-        [path stroke];
-        return YES;
-    }];
-}
-
 @implementation DashboardCanvas {
     NSRect _rects[Launchers];
     NSInteger _period[Launchers];
     NSArray<NSImage *> *_symbols;
-    NSButton *_toolbox, *_logo, *_settings;
+    NSButton *_logo;
     NSSegmentedControl *_range;
     Flyout *_flyout;
     Section _reported, _selected, _hovered;
@@ -258,7 +210,7 @@ static NSImage *minoMark(void) {
         _range.accessibilityLabel = @"Chart interval";
         _range.controlSize = NSControlSizeSmall;
         _range.selectedSegment = _period[_selected];
-        _logo = [NSButton buttonWithImage:minoMark() target:self action:@selector(showAppMenu:)];
+        _logo = [NSButton buttonWithImage:minoMark([menuInk() colorWithAlphaComponent:.72]) target:self action:@selector(showAppMenu:)];
         _logo.bordered = NO;
         _logo.toolTip = [menuAppName() stringByAppendingString:@" menu"];
         _logo.accessibilityLabel = menuAppName();
@@ -267,21 +219,6 @@ static NSImage *minoMark(void) {
         CGFloat footerY = NSHeight(self.bounds) - 2 * sheetInset - 34;
         _logo.frame = NSMakeRect(NSMidX(self.sheet.bounds) - 19, footerY, 38, 29);
         [self.sheet addSubview:_logo];
-        _toolbox = [NSButton buttonWithImage:toolboxIcon() target:self action:@selector(showToolbox:)];
-        _toolbox.bordered = NO;
-        _toolbox.contentTintColor = [menuInk() colorWithAlphaComponent:.78];
-        _toolbox.toolTip = @"Toolbox";
-        _toolbox.accessibilityLabel = @"Toolbox";
-        _toolbox.frame = NSMakeRect(13, footerY, 32, 29);
-        [self.sheet addSubview:_toolbox];
-        NSImage *gear = [NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:@"Settings"];
-        _settings = [NSButton buttonWithImage:gear target:self action:@selector(showSettings:)];
-        _settings.bordered = NO;
-        _settings.contentTintColor = [menuInk() colorWithAlphaComponent:.78];
-        _settings.toolTip = @"Settings";
-        _settings.accessibilityLabel = @"Settings";
-        _settings.frame = NSMakeRect(NSWidth(self.sheet.bounds) - 45, footerY, 32, 29);
-        [self.sheet addSubview:_settings];
     }
     return self;
 }
@@ -365,34 +302,16 @@ static NSImage *minoMark(void) {
         element.accessibilityFrameInParentSpace = rect;
         [accessibility addObject:element];
     }
-    [accessibility addObject:_toolbox];
     [accessibility addObject:_logo];
-    [accessibility addObject:_settings];
     self.accessibilityChildren = accessibility;
     if (_flyout.panel.visible)
         [self showSection:_hovered];
-}
-- (void)showSettings:(NSButton *)button {
-    [self hideSection];
-    NSMenu *menu = themeSettingsMenu(NSApp.delegate);
-    NSPoint location = NSMakePoint(NSWidth(button.bounds) - menu.size.width, NSHeight(button.bounds));
-    [menu popUpMenuPositioningItem:nil atLocation:location inView:button];
-}
-- (void)showToolbox:(NSButton *)button {
-    [self hideSection];
-    [menuToolbox(self) popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSHeight(button.bounds))
-                                          inView:button];
 }
 - (void)showAppMenu:(NSButton *)button {
     [self hideSection];
     [menuAppCommands() popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSHeight(button.bounds))
                                               inView:button];
 }
-- (void)openShortcut:(NSMenuItem *)item {
-    if ([NSWorkspace.sharedWorkspace openURL:item.representedObject])
-        [self.window close];
-}
-
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (_tracking)

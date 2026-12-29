@@ -17,7 +17,15 @@ Manage startup in **System Settings → General → Login Items & Extensions**. 
 
 ## Menu bar
 
-Right-click or Control-click the readout to preview all five layouts with current readings. Click one to switch. Mino remembers the selection on this Mac. Menu bar speeds use whole numbers. The Network panel retains more precision.
+Click the **M** below the dashboard, or right-click the menu bar readout, and choose **Settings…**. Changes apply immediately. The live preview uses the same readings and spacing as the menu bar. Each switch affects only the menu bar. Turning off all five leaves the M so you can reopen the dashboard.
+
+- **Separate** lets CPU, GPU and memory each show a name and bar, name and number, or bar and number.
+- **Combined** stacks the visible bars in a single column with C, G and M labels on the left. Switching back to Separate restores your individual choices.
+- **Pairs** puts two named readings per column.
+- **Network** offers short or full units. Menu bar speeds use whole numbers. The Network panel retains more precision.
+- **Battery** can show time, charge percentage or both. Battery alerts work even when this reading is hidden.
+
+Open **Presets** in Settings to preview and apply one of the five original layouts. Applying a preset restores all five readings.
 
 - **Classic** shows full rate units, CPU, GPU and memory labels, battery time, and charge.
 - **Compact** keeps the labels and shortens transfer units to K, M, or G for KB/s, MB/s, or GB/s.
@@ -39,7 +47,7 @@ Mino waits for a change after launch. If one update crosses multiple thresholds,
 
 ## Themes
 
-Click the gear at the bottom right of the dashboard, or right-click the menu bar readout and open **Settings**. Choose one preset. The dashboard and detail panels update together. Mino remembers the theme separately from the menu bar layout. Battery alerts keep their own colors.
+Choose a dashboard theme at the top of **Settings**. The dashboard and detail panels share the theme. Mino remembers it separately from the menu bar layout. Battery alerts keep their own colors.
 
 | Theme | Appearance |
 | --- | --- |
@@ -72,7 +80,7 @@ The active row brightens while its panel is open. Terminal uses two-point gaps b
 
 The main menu and flyouts share one click-through backdrop. The blur stays at full strength between columns, then fades over 132 points beyond the panels. The same mask varies the blur radius and opacity where AppKit supports it. A separate neutral shadow softens the edges. The app falls back to a masked Gaussian blur if the variable filter is unavailable and keeps the system material for Reduce Transparency or unfamiliar layer structures.
 
-The toolbox at the bottom left opens a menu with icons for Activity Monitor, Console, Terminal, Disk Utility, System Information, Network Settings, Battery Settings, and Mino. The center M opens Settings and Quit Mino. You can also Control-click the readout to quit. Reopening the app opens its dropdown if macOS places its readout under the hidden-items chevron.
+The centered M opens **Tools**, **Settings…** and **Quit Mino**. Tools contains Activity Monitor, Console, Terminal, Disk Utility, System Information, Network Settings and Battery Settings. Right-click or Control-click the readout for the same menu. Reopening the app opens its dropdown if macOS places its readout under the hidden-items chevron.
 
 ## Measurements
 

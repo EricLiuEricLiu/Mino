@@ -77,7 +77,7 @@ void drawMenuBackground(NSRect rect) {
 }
 
 // Keep the menu previews independent of the live dashboard and the sampler.
-static NSImage *themePreview(MenuTheme theme) {
+NSImage *themePreview(MenuTheme theme) {
     return [NSImage imageWithSize:NSMakeSize(60, 36) flipped:YES drawingHandler:^BOOL(NSRect rect) {
         background(theme, rect, theme == ThemeTerminal ? 3 : 6);
         if (theme == ThemeOrbit) {
@@ -136,19 +136,25 @@ void setMenuPreview(NSMenuItem *item, NSImage *image) {
 #endif
 }
 
-NSMenu *themeSettingsMenu(id target) {
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Settings"];
-    if (@available(macOS 14, *))
-        [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Theme"]];
-    else
-        [menu addItemWithTitle:@"Theme" action:nil keyEquivalent:@""];
-    NSArray *names = menuThemeNames();
-    for (NSInteger i = 0; i < (NSInteger)names.count; i++) {
-        NSMenuItem *option = [menu addItemWithTitle:names[i] action:@selector(selectTheme:) keyEquivalent:@""];
-        option.target = target;
-        option.tag = i;
-        setMenuPreview(option, themePreview(i));
-        option.state = i == selected ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-    return menu;
+NSImage *minoMark(NSColor *ink) {
+    return [NSImage imageWithSize:NSMakeSize(20, 16) flipped:YES drawingHandler:^BOOL(NSRect rect) {
+        (void)rect;
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path moveToPoint:NSMakePoint(2, 12)];
+        [path lineToPoint:NSMakePoint(6, 4)];
+        [path curveToPoint:NSMakePoint(8.4, 4.3) controlPoint1:NSMakePoint(6.6, 2.7)
+             controlPoint2:NSMakePoint(8.2, 3)];
+        [path lineToPoint:NSMakePoint(9.7, 11.5)];
+        [path curveToPoint:NSMakePoint(12.1, 11.6) controlPoint1:NSMakePoint(10, 13)
+             controlPoint2:NSMakePoint(11.5, 13)];
+        [path lineToPoint:NSMakePoint(15.4, 4)];
+        [path curveToPoint:NSMakePoint(17.6, 4.3) controlPoint1:NSMakePoint(16, 2.7)
+             controlPoint2:NSMakePoint(17.5, 2.9)];
+        [path lineToPoint:NSMakePoint(18, 12)];
+        path.lineCapStyle = NSLineCapStyleRound;
+        path.lineWidth = 2.2;
+        [ink setStroke];
+        [path stroke];
+        return YES;
+    }];
 }

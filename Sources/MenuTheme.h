@@ -9,7 +9,8 @@ MenuTheme menuTheme(void);
 void setMenuTheme(MenuTheme theme);
 NSArray<NSString *> *menuThemeNames(void);
 MenuTheme menuThemeNamed(NSString *name);
-NSMenu *themeSettingsMenu(id target);
+NSImage *themePreview(MenuTheme theme);
+NSImage *minoMark(NSColor *ink);
 void setMenuPreview(NSMenuItem *item, NSImage *image);
 
 NSColor *menuRGB(unsigned int hex);
