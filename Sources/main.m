@@ -27,6 +27,7 @@ static NSURL *powerLogURL(void) {
     NSArray *_lastFields;
     ReadoutOptions _options;
     SettingsController *_settings;
+    BOOL _openedForPreview;
     NSTimer *_timer;
     CFRunLoopSourceRef _powerSource;
     BOOL _displaySleeping;
@@ -106,7 +107,7 @@ static NSURL *powerLogURL(void) {
 - (void)updateDashboard {
     [_dashboard update:_system battery:_battery history:[_history copy] details:_details];
     NSSize size = _dashboard.preferredContentSize;
-    NSScreen *screen = _item.button.window.screen ?: NSScreen.mainScreen;
+    NSScreen *screen = [self dashboardScreen];
     if (!screen)
         return;
     NSRect visible = screen.visibleFrame;
@@ -114,6 +115,8 @@ static NSURL *powerLogURL(void) {
                                                                                 toView:nil]];
     CGFloat x = MAX(NSMinX(visible), MIN(NSMinX(button), NSMaxX(visible) - size.width));
     NSRect frame = NSMakeRect(x, NSMaxY(visible) - size.height, size.width, size.height);
+    if (_openedForPreview)
+        frame = [_settings previewFrameForDashboard:frame onScreen:visible];
     if (!NSEqualRects(frame, _panel.frame)) {
         [_panel setFrame:frame display:YES];
         [_backdrop showBehindWindow:_panel];
@@ -238,6 +241,27 @@ static BOOL needsSectionSample(Section s) {
                second:0
                  time:t];
 }
+
+- (NSScreen *)dashboardScreen {
+    if (_openedForPreview && _settings.window.screen)
+        return _settings.window.screen;
+    return _item.button.window.screen ?: NSScreen.mainScreen;
+}
+
+- (void)previewTheme:(MenuTheme)theme visible:(BOOL)visible {
+    BOOL changed = menuTheme() != theme;
+    setMenuTheme(theme);
+    if (!visible && _openedForPreview) {
+        [_panel close];
+    } else if (visible && !_panel.visible) {
+        _openedForPreview = YES;
+        [self openDashboard];
+    } else if (_panel.visible && changed) {
+        [_dashboard reloadTheme];
+        [self updateDashboard];
+    }
+}
+
 - (void)openDashboard {
     if (_panel.visible)
         return;
@@ -275,12 +299,13 @@ static BOOL needsSectionSample(Section s) {
     _panel.hidesOnDeactivate = NO;
     _panel.delegate = self;
     _panel.contentViewController = _dashboard;
-    [_dashboard sizeForScreen:_item.button.window.screen ?: NSScreen.mainScreen];
+    [_dashboard sizeForScreen:[self dashboardScreen]];
     [self updateDashboard];
     [_panel orderFront:nil];
     _backdrop = [MenuBackdrop new];
     [_backdrop showBehindWindow:_panel];
-    [_backdrop makeKeyWindow];
+    if (!_openedForPreview)
+        [_backdrop makeKeyWindow];
     [_item.button highlight:YES];
     __weak AppDelegate *weakSelf = self;
     _outsideClick =
@@ -319,6 +344,8 @@ static BOOL needsSectionSample(Section s) {
     }
     [_item.button highlight:NO];
     _panel = nil;
+    _openedForPreview = NO;
+    [_settings endThemePreview];
 }
 
 - (void)openShortcut:(NSMenuItem *)item {
@@ -331,6 +358,9 @@ static BOOL needsSectionSample(Section s) {
     if (!_settings) {
         _settings = [[SettingsController alloc] initWithOptions:_options];
         __weak AppDelegate *owner = self;
+        _settings.onThemePreview = ^(MenuTheme theme, BOOL visible) {
+            [owner previewTheme:theme visible:visible];
+        };
         _settings.onChange = ^(ReadoutOptions options, MenuTheme theme) {
             AppDelegate *app = owner;
             if (!app)
@@ -341,10 +371,8 @@ static BOOL needsSectionSample(Section s) {
             [defaults setObject:menuThemeNames()[theme] forKey:@"MenuTheme"];
             app->_lastFields = nil;
             [app render];
-            if (app->_panel.visible) {
-                [app->_dashboard reloadTheme];
+            if (app->_panel.visible)
                 [app updateDashboard];
-            }
         };
     }
     if (@available(macOS 14, *))

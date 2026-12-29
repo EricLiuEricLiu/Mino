@@ -468,14 +468,26 @@ static int checkVolumeSampling(void) {
     return 0;
 }
 
+static NSEvent *themeEvent(NSWindow *window, NSEventType type) {
+    return [NSEvent enterExitEventWithType:type location:NSZeroPoint modifierFlags:0
+                                 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
+                                   context:nil eventNumber:0 trackingNumber:0 userData:NULL];
+}
+
 static int checkSettings(Readout *readout) {
     SettingsController *controller = [[SettingsController alloc] initWithOptions:readoutPreset(ReadoutLabeledMeters)];
     NSWindow *window = controller.window;
     CHECK(window && [window.title isEqual:@"Mino Settings"]);
     __block NSUInteger changes = 0;
+    __block MenuTheme saved = menuTheme();
+    __block BOOL preview = NO;
+    controller.onThemePreview = ^(MenuTheme theme, BOOL visible) {
+        setMenuTheme(theme);
+        preview = visible;
+    };
     controller.onChange = ^(ReadoutOptions options, MenuTheme theme) {
         (void)options;
-        (void)theme;
+        saved = theme;
         changes++;
     };
     [controller updatePreview:readout];
@@ -483,7 +495,7 @@ static int checkSettings(Readout *readout) {
     NSSegmentedControl *layout = (id)firstSubviewOfClass(content, NSSegmentedControl.class);
     NSPopUpButton *formats = nil, *presets = nil;
     NSSwitch *toggle = nil;
-    NSInteger themes = 0;
+    NSMutableArray<NSButton *> *themes = [NSMutableArray array];
     for (NSView *item in content.subviews) {
         if ([item isKindOfClass:NSPopUpButton.class]) {
             NSPopUpButton *popup = (id)item;
@@ -494,15 +506,43 @@ static int checkSettings(Readout *readout) {
         } else if ([item isKindOfClass:NSSwitch.class] && item.tag == 2) {
             toggle = (id)item;
         } else if ([item isKindOfClass:NSButton.class] && [menuThemeNames() containsObject:[(NSButton *)item title]]) {
-            [(NSButton *)item performClick:nil];
-            CHECK(menuTheme() == item.tag);
-            themes++;
+            [themes addObject:(NSButton *)item];
         }
     }
-    CHECK(themes == 4 && changes == 4 && presets.numberOfItems == 6 && layout.segmentCount == 3);
+    CHECK(themes.count == 4 && presets.numberOfItems == 6 && layout.segmentCount == 3);
+    NSRect settings = window.frame;
+    NSRect dashboard = NSMakeRect(NSMinX(settings), NSMaxY(settings) - 345, 364, 345);
+    NSRect wide = NSInsetRect(settings, -500, 0);
+    NSRect side = [controller previewFrameForDashboard:dashboard onScreen:wide];
+    CHECK(NSContainsRect(wide, side) && !NSIntersectsRect(settings, side));
+    NSRect below = [controller previewFrameForDashboard:dashboard onScreen:settings];
+    CHECK(NSContainsRect(settings, below) && NSMaxY(below) < NSMinY([window convertRectToScreen:themes[0].frame]));
+
+    MenuTheme original = saved;
+    NSEvent *enter = themeEvent(window, NSEventTypeMouseEntered);
+    NSEvent *leave = themeEvent(window, NSEventTypeMouseExited);
+    [themes[ThemeOrbit] mouseEntered:enter];
+    CHECK(preview && menuTheme() == ThemeOrbit && changes == 0);
+    [themes[ThemeOrbit] mouseExited:leave];
+    [themes[ThemeFolio] mouseEntered:enter];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.2]];
+    CHECK(preview && menuTheme() == ThemeFolio && themes[original].state == NSControlStateValueOn);
+    [themes[ThemeFolio] mouseExited:leave];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.2]];
+    CHECK(!preview && menuTheme() == original && changes == 0);
+    for (NSButton *button in themes) {
+        [button performClick:nil];
+        CHECK(preview && menuTheme() == button.tag && saved == button.tag);
+    }
+    [themes[ThemeTide] mouseEntered:enter];
+    [themes[ThemeTide] mouseExited:leave];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.2]];
+    CHECK(preview && menuTheme() == ThemeTerminal && changes == 4);
+    [themes[ThemeOrbit] mouseEntered:enter];
     CHECK(toggle.state == NSControlStateValueOn && formats.indexOfSelectedItem == NameAndBar);
     [formats selectItemAtIndex:NameAndNumber];
     [formats sendAction:formats.action to:formats.target];
+    CHECK(!preview && menuTheme() == ThemeTerminal && saved == ThemeTerminal);
     layout.selectedSegment = CombinedMetrics;
     [layout sendAction:layout.action to:layout.target];
     CHECK(formats.hidden && controller.options.grouping == CombinedMetrics);
@@ -517,7 +557,12 @@ static int checkSettings(Readout *readout) {
     [presets sendAction:presets.action to:presets.target];
     CHECK(controller.options.visible == ShowAll && controller.options.grouping == PairedMetrics);
     CHECK(toggle.state == NSControlStateValueOn && changes == 9);
+    [themes[ThemeFolio] mouseEntered:enter];
+    [window cancelOperation:nil];
+    CHECK(!preview && menuTheme() == saved && changes == 9);
+    [themes[ThemeTide] mouseEntered:enter];
     [controller close];
+    CHECK(!preview && menuTheme() == saved && changes == 9);
     setMenuTheme(ThemeTide);
     return 0;
 }

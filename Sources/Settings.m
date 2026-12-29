@@ -1,5 +1,16 @@
 #import "Settings.h"
 
+// Previews leave Settings key so keyboard navigation stays on the theme buttons.
+@interface SettingsWindow : NSWindow
+@end
+
+@implementation SettingsWindow
+- (void)cancelOperation:(id)sender {
+    (void)sender;
+    [(SettingsController *)self.windowController endThemePreview];
+}
+@end
+
 @interface SettingsGroup : NSView
 @end
 
@@ -19,18 +30,34 @@
 // Keep the preview and its selection ring together as one keyboard-accessible button.
 @interface ThemeButton : NSButton
 @property(nonatomic, strong) NSImage *preview;
+@property(nonatomic) BOOL hovered;
+@end
+
+@interface SettingsController () <NSMenuDelegate, NSWindowDelegate>
+- (void)showTheme:(ThemeButton *)button;
+- (void)leaveTheme:(ThemeButton *)button;
 @end
 
 @implementation ThemeButton
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    [(SettingsController *)self.target showTheme:self];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    [(SettingsController *)self.target leaveTheme:self];
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
     BOOL selected = self.state == NSControlStateValueOn;
     NSRect tile = NSInsetRect(self.bounds, 5, 5);
     tile.size.height -= 21;
-    if (selected || self.highlighted) {
+    if (selected || self.highlighted || self.hovered) {
         NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(tile, -3, -3)
                                                           xRadius:12 yRadius:12];
-        [(selected ? NSColor.controlAccentColor : NSColor.separatorColor) setStroke];
+        [[NSColor.controlAccentColor colorWithAlphaComponent:selected ? 1 : .45] setStroke];
         ring.lineWidth = 2.5;
         [ring stroke];
     }
@@ -45,11 +72,11 @@
 }
 @end
 
-@interface SettingsController () <NSMenuDelegate>
-@end
-
 @implementation SettingsController {
     ThemeButton *_themes[4];
+    MenuTheme _selectedTheme;
+    ThemeButton *_hoveredTheme;
+    BOOL _keepPreviewOpen;
     NSSwitch *_toggles[5];
     NSPopUpButton *_styles[5];
     NSTextField *_combined[3];
@@ -63,14 +90,15 @@ static const CGFloat windowWidth = 494, inset = 22;
 static const CGFloat rowHeight = 41;
 
 - (instancetype)initWithOptions:(ReadoutOptions)options {
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, windowWidth, 524)
-                                                  styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                                            NSWindowStyleMaskMiniaturizable
-                                                    backing:NSBackingStoreBuffered defer:NO];
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
+    NSWindow *window = [[SettingsWindow alloc] initWithContentRect:NSMakeRect(0, 0, windowWidth, 524)
+                                                        styleMask:style backing:NSBackingStoreBuffered defer:NO];
     window.title = @"Mino Settings";
     window.releasedWhenClosed = NO;
     window.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
     if ((self = [super initWithWindow:window])) {
+        window.delegate = self;
+        _selectedTheme = menuTheme();
         _options = options;
         [self buildControls];
         [window center];
@@ -131,6 +159,10 @@ static const CGFloat rowHeight = 41;
 
 - (void)buildControls {
     [self label:@"Dashboard theme" x:inset top:15 heading:YES];
+    NSTextField *hint = [self label:@"Hover to preview" x:windowWidth - inset - 180 top:15 heading:NO];
+    hint.font = [NSFont systemFontOfSize:12];
+    hint.alignment = NSTextAlignmentRight;
+    hint.textColor = NSColor.secondaryLabelColor;
     NSArray *names = menuThemeNames();
     for (NSUInteger i = 0; i < names.count; i++) {
         ThemeButton *button = [ThemeButton new];
@@ -142,6 +174,9 @@ static const CGFloat rowHeight = 41;
         button.target = self;
         button.action = @selector(chooseTheme:);
         button.buttonType = NSButtonTypePushOnPushOff;
+        [button addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+                options:NSTrackingInVisibleRect | NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow
+                  owner:button userInfo:nil]];
         [self add:button x:inset + i * 115 top:43 width:105 height:88];
         _themes[i] = button;
     }
@@ -189,7 +224,7 @@ static const CGFloat rowHeight = 41;
 
 - (void)refreshControls {
     for (NSInteger i = 0; i < (NSInteger)menuThemeNames().count; i++) {
-        _themes[i].state = i == menuTheme() ? NSControlStateValueOn : NSControlStateValueOff;
+        _themes[i].state = i == _selectedTheme ? NSControlStateValueOn : NSControlStateValueOff;
         _themes[i].needsDisplay = YES;
     }
     _group.selectedSegment = _options.grouping;
@@ -218,14 +253,85 @@ static const CGFloat rowHeight = 41;
 }
 
 - (void)apply {
+    [self endThemePreview];
     [self refreshControls];
     if (self.onChange)
-        self.onChange(_options, menuTheme());
+        self.onChange(_options, _selectedTheme);
 }
 
-- (void)chooseTheme:(NSButton *)sender {
-    setMenuTheme(sender.tag);
-    [self apply];
+- (NSRect)previewFrameForDashboard:(NSRect)frame onScreen:(NSRect)visible {
+    // Use the normal menu position unless it would obscure Settings.
+    NSRect settings = self.window.frame;
+    if (!NSIntersectsRect(frame, NSInsetRect(settings, -24, 0)))
+        return frame;
+    CGFloat right = NSMaxX(visible) - NSWidth(frame);
+    CGFloat left = NSMinX(settings) - NSWidth(frame);
+    if (right >= NSMaxX(settings))
+        frame.origin.x = MIN(right, NSMaxX(settings) + 48);
+    else if (left >= NSMinX(visible))
+        frame.origin.x = MAX(NSMinX(visible), left - 48);
+    else {
+        NSRect tile = [self.window convertRectToScreen:_themes[0].frame];
+        CGFloat below = NSMinY(tile) - 16 - NSMinY(visible);
+        CGFloat above = NSMaxY(visible) - NSMaxY(settings);
+        frame.size.height = MIN(NSHeight(frame), MAX(below, above));
+        frame.origin.y = below >= above ? NSMinY(tile) - 16 - NSHeight(frame) : NSMaxY(visible) - NSHeight(frame);
+    }
+    return frame;
+}
+
+- (void)showTheme:(ThemeButton *)button {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(leaveThemeRow) object:nil];
+    _hoveredTheme.hovered = NO;
+    _hoveredTheme.needsDisplay = YES;
+    _hoveredTheme = button;
+    button.hovered = YES;
+    button.needsDisplay = YES;
+    if (self.onThemePreview)
+        self.onThemePreview(button.tag, YES);
+}
+
+- (void)leaveTheme:(ThemeButton *)button {
+    if (_hoveredTheme != button)
+        return;
+    // Keep one dashboard open while the pointer crosses the gaps between tiles.
+    [self performSelector:@selector(leaveThemeRow) withObject:nil afterDelay:.14
+                  inModes:@[NSRunLoopCommonModes]];
+}
+
+- (void)leaveThemeRow {
+    _hoveredTheme.hovered = NO;
+    _hoveredTheme.needsDisplay = YES;
+    _hoveredTheme = nil;
+    if (self.onThemePreview)
+        self.onThemePreview(_selectedTheme, _keepPreviewOpen);
+}
+
+- (void)endThemePreview {
+    if (!_hoveredTheme && !_keepPreviewOpen)
+        return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(leaveThemeRow) object:nil];
+    _keepPreviewOpen = NO;
+    [self leaveThemeRow];
+}
+
+- (void)windowDidResignKey:(NSNotification *)note {
+    (void)note;
+    [self endThemePreview];
+}
+
+- (void)windowWillClose:(NSNotification *)note {
+    (void)note;
+    [self endThemePreview];
+}
+
+- (void)chooseTheme:(ThemeButton *)sender {
+    _selectedTheme = sender.tag;
+    _keepPreviewOpen = YES;
+    [self showTheme:sender];
+    [self refreshControls];
+    if (self.onChange)
+        self.onChange(_options, _selectedTheme);
 }
 
 - (void)choosePreset:(NSPopUpButton *)sender {
